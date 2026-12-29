@@ -7,7 +7,7 @@ struct SettingsView: View {
     @State private var conns = 16
     @State private var chunkKb = 1024
     @State private var splitMb = 8
-    @State private var zerocopy = false
+    @State private var zerocopy = true
     @State private var loaded = false
 
     var body: some View {
@@ -36,7 +36,7 @@ struct SettingsView: View {
                     Stepper(value: $conns, in: 1...32) {
                         numRow("并发连接数", "\(conns)")
                     }
-                    Stepper(value: $chunkKb, in: 64...1024, step: 64) {
+                    Stepper(value: $chunkKb, in: 64...4096, step: 64) {
                         numRow("数据块", "\(chunkKb) KB")
                     }
                     Stepper(value: $splitMb, in: 1...1024) {
@@ -48,7 +48,7 @@ struct SettingsView: View {
                 } header: {
                     Text("传输")
                 } footer: {
-                    Text("连接越多越快、占用越高;超过阈值的文件会切段并行传输。零拷贝用 sendfile 减少一次内存拷贝,仅明文生效(加密自动回退)。")
+                    Text("连接越多越快、占用越高;超过阈值的文件会切段并行传输。零拷贝默认开启,仅明文生效(加密自动回退)。数据块超过 1024 KB 需对端同为支持大帧的新版本。")
                 }
 
                 Section("关于") {
@@ -82,7 +82,7 @@ struct SettingsView: View {
         name = core.identity?.name ?? ""
         if let c = try? ffiConfig() {
             conns = Int(c.conns); chunkKb = Int(c.chunk_size / 1024); splitMb = Int(c.split_threshold / 1_048_576)
-            zerocopy = c.zerocopy ?? false
+            zerocopy = c.zerocopy ?? true
         }
         DispatchQueue.main.async { loaded = true }
     }

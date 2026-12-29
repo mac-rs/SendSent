@@ -344,6 +344,48 @@ async fn v6_many_small_files() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn v7_large_chunk_4mib() {
+    let dir = std::env::temp_dir().join(format!("ss-v7-{}", Uuid::new_v4()));
+    let save = dir.join("save");
+    let src = dir.join("src.bin");
+    let size: usize = 16 * 1024 * 1024;
+    let data: Vec<u8> = (0..size as u32).map(|i| ((i * 31) % 251) as u8).collect();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&src, &data).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<TransferEvent>();
+    let our_recv = identity("recv");
+    let save_clone = save.clone();
+    tokio::spawn(run_test_server(listener, our_recv, ev_tx.clone(), save_clone, dummy_tls_config()));
+
+    // conns=1 让整文件作为一个 16 MiB segment,chunk=4 MiB 强制发送 4 个 4 MiB 大帧。
+    let cfg = sendsent_lib::store::TransferConfig {
+        conns: 1, chunk_size: 4 * 1024 * 1024, split_threshold: 8 * 1024 * 1024, zerocopy: false,
+    };
+    let our_send = identity("send");
+    let sid = Uuid::new_v4();
+    let files = vec![src.to_string_lossy().into_owned()];
+    let sender = tokio::spawn(async move {
+        run_sender(sid, vec![addr], files, our_send, "peer".to_string(), sendsent_lib::discovery::Platform::Macos, ev_tx.clone(), cfg, false, true).await
+    });
+
+    let mut completed = false;
+    let drain = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while let Some(ev) = ev_rx.recv().await {
+            if let TransferEvent::Finished { state: FinishedState::Completed, .. } = ev { completed = true; break; }
+        }
+    }).await;
+    assert!(drain.is_ok(), "timed out");
+    assert!(completed, "expected Completed");
+    let _ = sender.await;
+
+    assert_eq!(std::fs::read(save.join("src.bin")).unwrap(), data);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn v3_secure_transfer() {
     let dir = std::env::temp_dir().join(format!("ss-v3-{}", Uuid::new_v4()));
     let save = dir.join("save");

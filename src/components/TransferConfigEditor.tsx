@@ -55,10 +55,10 @@ function Stepper({
 }
 
 export function TransferConfigEditor() {
-  const [conns, setConns] = useState(8);
+  const [conns, setConns] = useState(16);
   const [chunkKb, setChunkKb] = useState(1024);
-  const [splitMb, setSplitMb] = useState(4);
-  const [zerocopy, setZerocopy] = useState(false);
+  const [splitMb, setSplitMb] = useState(8);
+  const [zerocopy, setZerocopy] = useState(true);
   const [orig, setOrig] = useState<{ c: number; k: number; s: number; z: boolean } | null>(null);
   const [msg, setMsg] = useState<Msg | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -103,9 +103,9 @@ export function TransferConfigEditor() {
       <div className="config-row">
         <div className="name">
           数据块大小 (KB)
-          <small>每个连接每次读写的块大小</small>
+          <small>每个连接每次读写的块大小;超过 1024 KB 需对端同为支持大帧的新版本</small>
         </div>
-        <Stepper value={chunkKb} min={64} max={1024} step={64} onChange={setChunkKb} />
+        <Stepper value={chunkKb} min={64} max={4096} step={64} onChange={setChunkKb} />
       </div>
 
       <div className="config-row">
@@ -119,7 +119,7 @@ export function TransferConfigEditor() {
       <div className="config-row">
         <div className="name">
           零拷贝传输
-          <small>大文件走 sendfile 零拷贝,减少一次内存拷贝;仅明文路径生效,加密模式自动回退</small>
+          <small>默认开启。大文件走 sendfile 减少一次内存拷贝;仅明文路径生效,加密或无 sendfile 平台自动回退</small>
         </div>
         <label className="toggle">
           <input type="checkbox" checked={zerocopy} onChange={(e) => setZerocopy(e.target.checked)} />

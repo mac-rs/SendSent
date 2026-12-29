@@ -6,7 +6,7 @@ pub const PROTO_VER: u8 = 1;
 pub const MAX_CONTROL_PAYLOAD: u32 = 4 * 1024 * 1024;
 pub const DATA_TAG: u8 = 0xD5;
 pub const DEFAULT_CHUNK_SIZE: usize = 256 * 1024;
-pub const MAX_DATA_PAYLOAD: u32 = 1024 * 1024;
+pub const MAX_DATA_PAYLOAD: u32 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Platform { Macos, Windows, Linux, Ios, Android, Unknown }

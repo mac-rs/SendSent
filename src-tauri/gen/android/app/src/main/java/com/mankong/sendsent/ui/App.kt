@@ -771,7 +771,7 @@ private fun SettingsScreen(core: Core, theme: String, onTheme: (String) -> Unit)
     var conns by remember { mutableLongStateOf((cfg?.conns ?: 16).toLong()) }
     var chunk by remember { mutableLongStateOf(cfg?.chunkKb ?: 1024) }
     var split by remember { mutableLongStateOf(cfg?.splitMb ?: 8) }
-    var zerocopy by remember { mutableStateOf(cfg?.zerocopy ?: false) }
+    var zerocopy by remember { mutableStateOf(cfg?.zerocopy ?: true) }
     fun persist() = core.setConfig(conns.toInt(), chunk, split, zerocopy)
 
     Column(Modifier.fillMaxSize()) {
@@ -814,14 +814,14 @@ private fun SettingsScreen(core: Core, theme: String, onTheme: (String) -> Unit)
             GroupCard {
                 Stepper("并发连接数", conns, 1, "", 1, 32) { conns = it; persist() }
                 RowDivider()
-                Stepper("数据块", chunk, 64, "KB", 64, 1024) { chunk = it; persist() }
+                Stepper("数据块", chunk, 64, "KB", 64, 4096) { chunk = it; persist() }
                 RowDivider()
                 Stepper("分片阈值", split, 1, "MB", 1, 1024) { split = it; persist() }
                 RowDivider()
                 SwitchRow("零拷贝传输", zerocopy) { zerocopy = it; persist() }
             }
             Text(
-                "连接越多越快、占用越高;超过阈值的文件会切段并行传输。零拷贝用 sendfile 减少一次内存拷贝,仅明文生效(加密自动回退)。",
+                "连接越多越快、占用越高;超过阈值的文件会切段并行传输。零拷贝默认开启,仅明文生效(加密自动回退)。数据块超过 1024 KB 需对端同为支持大帧的新版本。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),

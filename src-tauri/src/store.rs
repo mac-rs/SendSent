@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use crate::proto::messages::MAX_DATA_PAYLOAD;
 use serde::{Serialize, Deserialize};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -69,16 +70,20 @@ pub struct TransferConfig {
     pub conns: u32,
     pub chunk_size: u64,   // bytes
     pub split_threshold: u64, // bytes
-    /// 零拷贝(sendfile)开关;默认关闭。仅明文路径可用,加密模式自动回退。
-    #[serde(default)]
+    /// 零拷贝(sendfile)开关;默认开启。仅明文路径可用,加密模式自动回退;
+    /// 无 sendfile 的平台(Windows/iOS/Android)自动回退双缓冲。
+    #[serde(default = "default_zerocopy")]
     pub zerocopy: bool,
 }
 
+fn default_zerocopy() -> bool { TransferConfig::DEFAULT_ZEROCOPY }
+
 impl TransferConfig {
     pub const DEFAULT_CONNS: u32 = 16;
-    pub const DEFAULT_CHUNK: u64 = 1024 * 1024;       // 1 MiB (== MAX_DATA_PAYLOAD)
+    /// 1 MiB:保持默认配置与旧版本对端的线协议兼容;可配置至 MAX_DATA_PAYLOAD。
+    pub const DEFAULT_CHUNK: u64 = 1024 * 1024;
     pub const DEFAULT_SPLIT: u64 = 8 * 1024 * 1024;   // 8 MiB (<8MB 的文件不切分,≥8MB 用多连接并行)
-    pub const DEFAULT_ZEROCOPY: bool = false;
+    pub const DEFAULT_ZEROCOPY: bool = true;
 
     pub fn defaults() -> Self {
         Self { conns: Self::DEFAULT_CONNS, chunk_size: Self::DEFAULT_CHUNK,
@@ -88,7 +93,7 @@ impl TransferConfig {
     /// clamp 到合法区间,避免恶意/手抖配置
     pub fn sanitized(mut self) -> Self {
         self.conns = self.conns.clamp(1, 32);
-        self.chunk_size = self.chunk_size.clamp(64 * 1024, 1024 * 1024); // ≤ MAX_DATA_PAYLOAD
+        self.chunk_size = self.chunk_size.clamp(64 * 1024, MAX_DATA_PAYLOAD as u64);
         self.split_threshold = self.split_threshold.max(self.chunk_size);
         self
     }
@@ -146,6 +151,9 @@ mod tests {
         assert_eq!(c.conns, 32);
         assert_eq!(c.chunk_size, 64 * 1024);
         assert_eq!(c.split_threshold, c.chunk_size);
+        let big = TransferConfig { conns: 1, chunk_size: 99 * 1024 * 1024, split_threshold: 0, zerocopy: true }.sanitized();
+        assert_eq!(big.chunk_size, MAX_DATA_PAYLOAD as u64);
+        assert_eq!(big.split_threshold, big.chunk_size);
     }
 
     #[test]
@@ -153,6 +161,7 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("ss-tcfg-{}", Uuid::new_v4()));
         let c1 = load_or_create_transfer_config(&tmp);
         assert_eq!(c1.conns, TransferConfig::DEFAULT_CONNS);
+        assert!(c1.zerocopy, "zero-copy defaults on");
         let custom = TransferConfig { conns: 2, chunk_size: 256 * 1024, split_threshold: 8 * 1024 * 1024, zerocopy: false };
         std::fs::create_dir_all(&tmp).unwrap();
         std::fs::write(tmp.join("transfer.json"), serde_json::to_string(&custom).unwrap()).unwrap();
