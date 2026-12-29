@@ -8,5 +8,7 @@
 	<array>
 		<string>_sendsent._tcp</string>
 	</array>
+	<key>NSAppSleepDisabled</key>
+	<true/>
 </dict>
 </plist>

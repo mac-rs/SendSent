@@ -64,6 +64,10 @@ pub trait Discovery: Send + Sync {
     async fn reannounce(&self) -> anyhow::Result<()> {
         Ok(())
     }
+    /// 立即重发一次发现查询(重置 mDNS 指数退避),用于手动刷新/前台恢复。默认 no-op。
+    async fn rescan(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
     /// 手动添加一个 peer(绕过 mDNS,用于输入 IP:port 或主动探测)
     async fn add_manual_peer(&self, addr: std::net::SocketAddr) -> anyhow::Result<()>;
     /// Android: Kotlin NsdManager 解析到服务后推来。默认 no-op。

@@ -4,6 +4,7 @@ import type { HistoryRecord, Identity, Peer } from "./types";
 export const getIdentity = () => invoke<Identity>("get_identity");
 export const setDisplayName = (name: string) => invoke<void>("set_display_name", { name });
 export const listPeers = () => invoke<Peer[]>("list_peers");
+export const rescanPeers = () => invoke<void>("rescan_peers");
 export const sendFiles = (peer_device_id: string, files: string[], secure: boolean = false, verify: boolean = false) =>
   invoke<string>("send_files", { peerDeviceId: peer_device_id, files, secure, verify });
 export const respond = (session_id: string, accept: boolean, save_dir?: string, pin?: string) =>

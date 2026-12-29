@@ -33,6 +33,11 @@ pub async fn list_peers(state: State<'_, AppState>) -> Result<Vec<Peer>, String>
 }
 
 #[tauri::command]
+pub async fn rescan_peers(state: State<'_, AppState>) -> Result<(), String> {
+    state.discovery.rescan().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn add_peer(state: State<'_, AppState>, address: String) -> Result<(), String> {
     let addr: SocketAddr = address.parse().map_err(|e| format!("invalid address: {e}"))?;
     state.discovery.add_manual_peer(addr).await.map_err(|e| e.to_string())
