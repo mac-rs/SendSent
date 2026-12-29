@@ -56,7 +56,10 @@ async fn run_test_server(listener: TcpListener, our: Identity, events: mpsc::Unb
                 if let Some((xtx, is_secure)) = channels.get(&d.session_id).cloned() {
                     let ds = if is_secure {
                         let acceptor = tokio_rustls::TlsAcceptor::from(tls_cfg.clone());
-                        let s = acceptor.accept(stream).await.expect("data TLS accept");
+                        let buf = sendsent_lib::transfer::TLS_STREAM_BUF;
+                        let s = acceptor
+                            .accept(tokio::io::BufStream::with_capacity(buf, buf, stream)).await
+                            .expect("data TLS accept");
                         DataStream::Tls(Box::new(s))
                     } else {
                         DataStream::Plain(stream)
@@ -92,7 +95,7 @@ async fn end_to_end_send_folder() {
     let session_id = Uuid::new_v4();
     let our_send = identity("send");
     let files = vec![src.to_string_lossy().into_owned()];
-    let sender = tokio::spawn(run_sender(session_id, vec![addr], files, our_send, "peer".to_string(), sendsent_lib::discovery::Platform::Macos, ev_tx.clone(), sendsent_lib::store::TransferConfig::defaults(), false, false));
+    let sender = tokio::spawn(run_sender(session_id, vec![addr], files, our_send, "peer".to_string(), sendsent_lib::discovery::Platform::Macos, ev_tx.clone(), sendsent_lib::store::TransferConfig::defaults(), false, true));
 
     let mut completed = false;
     let drain = tokio::time::timeout(std::time::Duration::from_secs(30), async {
@@ -207,6 +210,140 @@ async fn v2_big_file_throughput() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn v4_pipelined_small_chunks() {
+    let dir = std::env::temp_dir().join(format!("ss-v4-{}", Uuid::new_v4()));
+    let save = dir.join("save");
+    let src = dir.join("src.bin");
+    let size: usize = 2 * 1024 * 1024;
+    let data: Vec<u8> = (0..size as u32).map(|i| ((i * 7) % 251) as u8).collect();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&src, &data).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<TransferEvent>();
+    let our_recv = identity("recv");
+    let save_clone = save.clone();
+    tokio::spawn(run_test_server(listener, our_recv, ev_tx.clone(), save_clone, dummy_tls_config()));
+
+    // 64 KiB chunk + 4 conns:每个 segment 多块,覆盖发送/接收双缓冲流水线。
+    let cfg = sendsent_lib::store::TransferConfig { conns: 4, chunk_size: 64 * 1024, split_threshold: 4 * 1024 * 1024, zerocopy: false };
+    let our_send = identity("send");
+    let sid = Uuid::new_v4();
+    let files = vec![src.to_string_lossy().into_owned()];
+    let sender = tokio::spawn(async move {
+        run_sender(sid, vec![addr], files, our_send, "peer".to_string(), sendsent_lib::discovery::Platform::Macos, ev_tx.clone(), cfg, false, true).await
+    });
+
+    let mut completed = false;
+    let drain = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while let Some(ev) = ev_rx.recv().await {
+            if let TransferEvent::Finished { state: FinishedState::Completed, .. } = ev { completed = true; break; }
+        }
+    }).await;
+    assert!(drain.is_ok(), "timed out");
+    assert!(completed, "expected Completed");
+    let _ = sender.await;
+
+    assert_eq!(std::fs::read(save.join("src.bin")).unwrap(), data);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn v5_zerocopy_dynamic_queue() {
+    let dir = std::env::temp_dir().join(format!("ss-v5-{}", Uuid::new_v4()));
+    let save = dir.join("save");
+    let src = dir.join("src.bin");
+    let size: usize = 4 * 1024 * 1024;
+    let data: Vec<u8> = (0..size as u32).map(|i| ((i * 13) % 251) as u8).collect();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&src, &data).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<TransferEvent>();
+    let our_recv = identity("recv");
+    let save_clone = save.clone();
+    tokio::spawn(run_test_server(listener, our_recv, ev_tx.clone(), save_clone, dummy_tls_config()));
+
+    // 零拷贝路径 + 动态队列 + 每 segment 多块。
+    let cfg = sendsent_lib::store::TransferConfig { conns: 4, chunk_size: 64 * 1024, split_threshold: 2 * 1024 * 1024, zerocopy: true };
+    let our_send = identity("send");
+    let sid = Uuid::new_v4();
+    let files = vec![src.to_string_lossy().into_owned()];
+    let sender = tokio::spawn(async move {
+        run_sender(sid, vec![addr], files, our_send, "peer".to_string(), sendsent_lib::discovery::Platform::Macos, ev_tx.clone(), cfg, false, true).await
+    });
+
+    let mut completed = false;
+    let drain = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while let Some(ev) = ev_rx.recv().await {
+            if let TransferEvent::Finished { state: FinishedState::Completed, .. } = ev { completed = true; break; }
+        }
+    }).await;
+    assert!(drain.is_ok(), "timed out");
+    assert!(completed, "expected Completed");
+    let _ = sender.await;
+
+    assert_eq!(std::fs::read(save.join("src.bin")).unwrap(), data);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn v6_many_small_files() {
+    let dir = std::env::temp_dir().join(format!("ss-v6-{}", Uuid::new_v4()));
+    let save = dir.join("save");
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let mut expected = Vec::new();
+    for i in 0..80usize {
+        let size = if i == 0 { 0 } else { (i * 137) % 1024 + 1 };
+        let data: Vec<u8> = (0..size).map(|j| ((i + j) % 251) as u8).collect();
+        let rel = if i % 5 == 0 {
+            let sub = format!("sub{}", i % 3);
+            std::fs::create_dir_all(src.join(&sub)).unwrap();
+            format!("{sub}/f{i:03}.bin")
+        } else {
+            format!("f{i:03}.bin")
+        };
+        std::fs::write(src.join(&rel), &data).unwrap();
+        expected.push((rel, data));
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<TransferEvent>();
+    let our_recv = identity("recv");
+    let save_clone = save.clone();
+    tokio::spawn(run_test_server(listener, our_recv, ev_tx.clone(), save_clone, dummy_tls_config()));
+
+    let cfg = sendsent_lib::store::TransferConfig::defaults();
+    let our_send = identity("send");
+    let sid = Uuid::new_v4();
+    let files = vec![src.to_string_lossy().into_owned()];
+    let sender = tokio::spawn(async move {
+        run_sender(sid, vec![addr], files, our_send, "peer".to_string(), sendsent_lib::discovery::Platform::Macos, ev_tx.clone(), cfg, false, true).await
+    });
+
+    let mut completed = false;
+    let drain = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while let Some(ev) = ev_rx.recv().await {
+            if let TransferEvent::Finished { state: FinishedState::Completed, .. } = ev { completed = true; break; }
+        }
+    }).await;
+    assert!(drain.is_ok(), "timed out");
+    assert!(completed, "expected Completed");
+    let _ = sender.await;
+
+    for (rel, data) in expected {
+        assert_eq!(std::fs::read(save.join("src").join(&rel)).unwrap(), data, "mismatch {rel}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn v3_secure_transfer() {
     let dir = std::env::temp_dir().join(format!("ss-v3-{}", Uuid::new_v4()));
     let save = dir.join("save");
@@ -232,7 +369,7 @@ async fn v3_secure_transfer() {
     let sid = Uuid::new_v4();
     let files = vec![src.to_string_lossy().into_owned()];
     let sender = tokio::spawn(async move {
-        run_sender(sid, vec![addr], files, our_send, "peer".to_string(), sendsent_lib::discovery::Platform::Macos, ev_tx.clone(), cfg, true, false).await
+        run_sender(sid, vec![addr], files, our_send, "peer".to_string(), sendsent_lib::discovery::Platform::Macos, ev_tx.clone(), cfg, true, true).await
     });
 
     let mut completed = false;

@@ -11,6 +11,11 @@ pub fn enabled(configured: bool) -> bool {
     configured
 }
 
+/// 当前平台是否有真正的 sendfile 零拷贝实现(其它平台应回退到双缓冲路径)。
+pub fn supported() -> bool {
+    cfg!(any(target_os = "macos", target_os = "linux"))
+}
+
 /// 把 file 中 [offset, offset+len) 的字节推到 socket。
 /// macOS/BSD:sendfile(2); Linux:sendfile(2); 其它:pread 到缓冲 + write 回退。
 pub async fn send_payload(socket: &mut TcpStream, file: &File, offset: u64, len: usize) -> io::Result<()> {

@@ -11,7 +11,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot, Mutex};
 use uuid::Uuid;
 
-pub enum DataStream { Plain(TcpStream), Tls(Box<tokio_rustls::server::TlsStream<TcpStream>>) }
+pub enum DataStream {
+    Plain(TcpStream),
+    Tls(Box<tokio_rustls::server::TlsStream<tokio::io::BufStream<TcpStream>>>),
+}
 
 struct SessionChannels {
     decision_tx: Option<oneshot::Sender<Decision>>,
@@ -35,9 +38,14 @@ impl SessionManager {
         let listener = match TcpListener::bind(("0.0.0.0", port)).await {
             Ok(l) => l, Err(e) => { tracing::error!("listener bind failed on port {port}: {e}"); return Err(e.into()); }
         };
+        crate::transfer::sock::tune_listener(&listener);
         loop {
             match listener.accept().await {
-                Ok((stream, _)) => { let me = self.clone(); tokio::spawn(async move { let _ = me.handle_incoming(stream).await; }); }
+                Ok((stream, _)) => {
+                    crate::transfer::sock::tune_socket(&stream);
+                    let me = self.clone();
+                    tokio::spawn(async move { let _ = me.handle_incoming(stream).await; });
+                }
                 Err(e) => { tracing::warn!("accept error: {e}"); continue; }
             }
         }
@@ -86,7 +94,9 @@ impl SessionManager {
                 if let Some(tx) = tx {
                     let ds = if is_secure {
                         let acceptor = tokio_rustls::TlsAcceptor::from(self.tls_config.clone());
-                        let tls_stream = acceptor.accept(stream).await
+                        let buf = crate::transfer::TLS_STREAM_BUF;
+                        let tls_stream = acceptor
+                            .accept(tokio::io::BufStream::with_capacity(buf, buf, stream)).await
                             .map_err(|e| anyhow::anyhow!("data TLS accept: {e}"))?;
                         DataStream::Tls(Box::new(tls_stream))
                     } else {
