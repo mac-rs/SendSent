@@ -1,3 +1,4 @@
+use super::{SMALL_BATCH, SMALL_FILE};
 use crate::events::{TransferEvent, SessionState, FinishedState, ErrorPayload};
 use crate::proto::frame::{read_control, write_control, write_data};
 use crate::proto::messages::*;
@@ -41,11 +42,19 @@ async fn run_sender_inner(
     let _ = events.send(TransferEvent::Progress { session_id, state: SessionState::Connecting,
         bytes_done: 0, bytes_total: 0, files_done: 0, files_total: 0, speed_bps: 0 });
 
+    // 与控制连接握手重叠目录遍历。
+    let manifest_task = tokio::task::spawn_blocking(move || build_manifest(session_id, &files));
     let mut control = Some(match connect_any(&peer_addrs).await {
         Ok(s) => { tracing::info!("sender connected (tried {peer_addrs:?})"); s }
         Err(e) => { tracing::warn!("sender connect failed for {peer_addrs:?}: {e}"); return Err(e); }
     });
     let c = control.as_mut().unwrap();
+    // 让数据流优先使用已经连通的网卡地址，避免每条连接重复等待失效地址。
+    let mut peer_addrs = peer_addrs;
+    if let Ok(addr) = c.peer_addr()
+        && let Some(index) = peer_addrs.iter().position(|a| *a == addr) {
+        peer_addrs.swap(0, index);
+    }
     let hello = Hello { device_id: our.device_id.clone(), name: our.name.clone(),
         platform: Platform::from_label(&our.platform), session_id, proto_ver: PROTO_VER, secure, verify };
     write_control(c, MsgType::Hello, &postcard::to_stdvec(&hello)?).await?;
@@ -53,7 +62,7 @@ async fn run_sender_inner(
     if ty != MsgType::HelloAck { return Err(anyhow!("expected helloack, got {ty:?}")); }
     let ack: HelloAck = postcard::from_bytes(&buf)?;
 
-    let (manifest, file_map) = tokio::task::spawn_blocking(move || build_manifest(session_id, &files))
+    let (manifest, file_map) = manifest_task
         .await
         .map_err(|e| anyhow!("manifest task failed: {e}"))??;
     let files_total = manifest.files.iter().filter(|f| f.kind == FileKind::File).count() as u64;
@@ -116,14 +125,18 @@ async fn run_sender_inner(
     // 连接数为上限。TLS 每条流都需独立握手,小会话按工作量收缩；
     // 大量小文件仍可分散在多条连接上并行读写磁盘。
     let conns = connection_budget(config.conns, manifest.total_size, files_total, is_secure);
-    let segments = Arc::new(plan_segments(&manifest, &file_map, conns, config.split_threshold));
+    let segments = Arc::new(plan_segments(&manifest, &file_map, conns, config.split_threshold, config.chunk_size));
     let chunk = config.chunk_size as usize;
-    // worker 缓冲按本会话最大 segment 裁剪:小文件/小 chunk 场景不必每连接预分配 2×1 MiB。
-    let worker_buf = (segments.iter().map(|s| s.len).max().unwrap_or(0).min(chunk as u64) as usize)
-        .clamp(1, chunk.max(1));
     let _ = events.send(TransferEvent::Progress { session_id, state: SessionState::Transferring,
         bytes_done: 0, bytes_total: manifest.total_size, files_done: 0, files_total, speed_bps: 0 });
-    let total_done = Arc::new(AtomicU64::new(0));
+    let pipeline = if verify {
+        super::verify::Pipeline::start(manifest.files.iter().filter_map(|f| {
+            Some((f.id, f.size, file_map.get(&f.id)?))
+        }), true)
+    } else { None };
+    let total_done = Arc::new(SendProgress {
+        bytes: AtomicU64::new(0), tracker: pipeline.as_ref().map(|job| job.tracker.clone()),
+    });
 
     // 发送端网速统计(周期性 emit Progress 事件,保持前端速度显示)
     let sm_done = total_done.clone();
@@ -135,7 +148,7 @@ async fn run_sender_inner(
         let mut meter = crate::transfer::meter::SpeedMeter::new(std::time::Duration::from_secs(1));
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            let done = sm_done.load(Ordering::Relaxed);
+            let done = sm_done.bytes.load(Ordering::Relaxed);
             meter.record(std::time::Instant::now(), done);
             let _ = sm_events.send(TransferEvent::Progress {
                 session_id: sm_sid, state: SessionState::Transferring,
@@ -161,7 +174,7 @@ async fn run_sender_inner(
         let next = next_idx.clone();
         let tls_cfg = client_cfg.clone();
         handles.spawn(async move {
-            send_worker(&addrs, &segs, &next, worker_idx, worker_buf, &done, sid, tls_cfg, zc).await
+            send_worker(&addrs, &segs, &next, worker_idx, chunk, &done, sid, tls_cfg, zc).await
         });
     }
     while let Some(worker) = handles.join_next().await {
@@ -174,7 +187,7 @@ async fn run_sender_inner(
     sm_task.abort();
 
     if verify {
-        let hashes = super::hash_files(file_map.into_iter().collect()).await?;
+        let hashes = super::verify::hashes(file_map.into_iter().collect(), pipeline).await?;
         let payload = postcard::to_stdvec(&VerifyInfo { hashes })?;
         if let Some(ref mut s) = control_tls {
             write_control(s, MsgType::VerifyInfo, &payload).await?;
@@ -183,7 +196,7 @@ async fn run_sender_inner(
         }
     }
 
-    let done = total_done.load(Ordering::Relaxed);
+    let done = total_done.bytes.load(Ordering::Relaxed);
     let _ = events.send(TransferEvent::Progress { session_id, state: SessionState::Finalizing,
         bytes_done: done, bytes_total: manifest.total_size, files_done: files_total, files_total, speed_bps: 0 });
 
@@ -211,8 +224,22 @@ async fn run_sender_inner(
 }
 
 fn connection_budget(limit: u32, bytes: u64, files: u64, secure: bool) -> usize {
-    let bytes_per_stream = if secure { 16 * 1024 * 1024 } else { 256 * 1024 };
-    bytes.div_ceil(bytes_per_stream).max(files.div_ceil(32)).clamp(1, u64::from(limit)) as usize
+    // 短传输优先填满至多四条流；继续增加流需要足够的数据或小文件批次摊薄开销。
+    let initial = if secure { 1 } else { bytes.div_ceil(256 * 1024).min(4) };
+    let by_files = files.div_ceil(32).min(4).max(files.div_ceil(256));
+    initial.max(bytes.div_ceil(16 * 1024 * 1024)).max(by_files).clamp(1, u64::from(limit)) as usize
+}
+
+struct SendProgress {
+    bytes: AtomicU64,
+    tracker: Option<Arc<super::verify::Tracker>>,
+}
+
+impl SendProgress {
+    fn record(&self, id: Uuid, offset: u64, len: u64) {
+        self.bytes.fetch_add(len, Ordering::Relaxed);
+        if let Some(tracker) = &self.tracker { tracker.record(id, offset, len); }
+    }
 }
 
 struct Segment { file_id: Uuid, path: Arc<PathBuf>, offset: u64, len: u64 }
@@ -222,7 +249,7 @@ struct Segment { file_id: Uuid, path: Arc<PathBuf>, offset: u64, len: u64 }
 ///   又给动态队列留出足够粒度;总量不足 split_threshold 时自动下调阈值;
 /// - 小文件各自为一个单元;
 /// - 大段排在前面,配合动态领取减少尾部空转。
-fn plan_segments(manifest: &Manifest, file_map: &HashMap<Uuid, PathBuf>, conns: usize, split: u64) -> Vec<Segment> {
+fn plan_segments(manifest: &Manifest, file_map: &HashMap<Uuid, PathBuf>, conns: usize, split: u64, chunk: u64) -> Vec<Segment> {
     const MIN_UNIT: u64 = 256 * 1024;
     // 超大文件也限制单段大小,保证动态队列有足够 work-stealing 粒度(尾延迟 <= ~8 MiB)。
     const MAX_UNIT: u64 = 8 * 1024 * 1024;
@@ -240,10 +267,15 @@ fn plan_segments(manifest: &Manifest, file_map: &HashMap<Uuid, PathBuf>, conns: 
             let max_parts = (f.size / MIN_UNIT).max(1);
             let by_size = f.size.div_ceil(MAX_UNIT);
             let parts = ((conns as u64) * 4).max(by_size).min(max_parts).max(1);
-            let each = f.size / parts;
+            // 尽量按整帧分配，余数集中到最后一段，避免每段都多发一个极短尾帧。
+            let unit = if f.size / parts >= chunk && MAX_UNIT.is_multiple_of(chunk) {
+                chunk.max(MIN_UNIT)
+            } else { MIN_UNIT };
+            let units = f.size / unit;
             let mut off = 0u64;
             for i in 0..parts {
-                let end = if i == parts - 1 { f.size } else { off + each };
+                let n = units / parts + u64::from(i < units % parts);
+                let end = if i == parts - 1 { f.size } else { off + n * unit };
                 if end > off { segments.push(Segment { file_id: f.id, path: path.clone(), offset: off, len: end - off }); }
                 off = end;
             }
@@ -255,79 +287,63 @@ fn plan_segments(manifest: &Manifest, file_map: &HashMap<Uuid, PathBuf>, conns: 
     segments
 }
 
-/// 在阻塞线程池中定位读一块,缓冲随任务带回,避免重新分配。
-fn spawn_read(file: &Arc<std::fs::File>, off: u64, mut buf: Vec<u8>, n: usize)
-    -> tokio::task::JoinHandle<(Vec<u8>, std::io::Result<usize>)>
-{
-    let file = file.clone();
-    tokio::task::spawn_blocking(move || {
-        let r = crate::misc::read_at(&file, &mut buf[..n], off);
-        (buf, r)
-    })
+/// 每条流复用最近一个源文件和两块缓冲。切换文件时 open 和首帧读共用一次阻塞任务。
+#[derive(Default)]
+struct BufferedSource {
+    cached: Option<(Uuid, std::fs::File)>,
+    bufs: [Vec<u8>; 2],
 }
 
-/// 打开源文件并读入第一块(一次阻塞池往返完成 open + 首块 read)。
-async fn open_and_read_first(path: Arc<PathBuf>, off: u64, len: usize, mut buf: Vec<u8>)
-    -> Result<(Vec<u8>, Arc<std::fs::File>, usize)>
-{
-    let (buf, res) = tokio::task::spawn_blocking(move || {
-        let r = (|| -> std::io::Result<(Arc<std::fs::File>, usize)> {
-            let file = Arc::new(crate::misc::open_source(&path)?);
-            let n = crate::misc::read_at(&file, &mut buf[..len], off)?;
-            Ok((file, n))
-        })();
-        (buf, r)
-    }).await.map_err(|e| anyhow!("file open/read task failed: {e}"))?;
-    let (file, read) = res?;
-    Ok((buf, file, read))
-}
+impl BufferedSource {
+    fn read(&mut self, seg: &Segment, offset: u64, chunk: usize, slot: usize)
+        -> tokio::task::JoinHandle<Result<(std::fs::File, Vec<u8>, usize)>>
+    {
+        let file = self.cached.take().filter(|(id, _)| *id == seg.file_id);
+        let path = seg.path.clone();
+        let mut buf = std::mem::take(&mut self.bufs[slot]);
+        let n = (seg.offset + seg.len - offset).min(chunk as u64) as usize;
+        tokio::task::spawn_blocking(move || {
+            let file = match file {
+                Some((_, file)) => file,
+                None => crate::misc::open_source(&path)?,
+            };
+            if buf.len() < n { buf = vec![0; n]; }
+            let mut read = 0;
+            while read < n {
+                let amount = crate::misc::read_at(&file, &mut buf[read..n], offset + read as u64)?;
+                anyhow::ensure!(amount > 0, "file short at {}", offset + read as u64);
+                read += amount;
+            }
+            Ok((file, buf, n))
+        })
+    }
 
-/// 双缓冲:在当前块写网络的同时,预读下一块到阻塞线程池。
-/// 单块 segment(小文件/小分片)把 open+read 合并为一次阻塞池任务。
-async fn send_segment_buffered<W: AsyncWriteExt + Unpin>(
-    data: &mut W, seg: &Segment, bufs: &mut [Vec<u8>; 2], done: &AtomicU64,
-) -> Result<()> {
-    let seg_len = seg.len as usize;
-    if seg_len == 0 { return Ok(()); }
-    let first_n = bufs[0].len().min(seg_len);
-    let b = std::mem::take(&mut bufs[0]);
-    let (b, file, first_read) = open_and_read_first(seg.path.clone(), seg.offset, first_n, b).await?;
-    bufs[0] = b;
-    if first_read == 0 { return Err(anyhow!("file short at {}", seg.offset)); }
-    if seg_len <= first_n {
-        if first_read < seg_len { return Err(anyhow!("file short at {}", seg.offset + first_read as u64)); }
-        write_data(data, seg.file_id, seg.offset, &bufs[0][..first_read]).await?;
-        done.fetch_add(first_read as u64, Ordering::Relaxed);
-        return Ok(());
+    async fn send<W: AsyncWriteExt + Unpin>(
+        &mut self, data: &mut W, seg: &Segment, chunk: usize, done: &SendProgress,
+    ) -> Result<()> {
+        let mut offset = seg.offset;
+        let mut slot = 0;
+        let mut pending = self.read(seg, offset, chunk, slot);
+        loop {
+            let (file, buf, n) = pending.await??;
+            self.cached = Some((seg.file_id, file));
+            self.bufs[slot] = buf;
+            let next = offset + n as u64;
+            let prefetch = (next < seg.offset + seg.len).then(|| self.read(seg, next, chunk, slot ^ 1));
+            write_data(data, seg.file_id, offset, &self.bufs[slot][..n]).await?;
+            done.record(seg.file_id, offset, n as u64);
+            let Some(task) = prefetch else { break; };
+            pending = task;
+            offset = next;
+            slot ^= 1;
+        }
+        Ok(())
     }
-    let end = seg.offset + seg.len;
-    let mut off = seg.offset;
-    let mut read = first_read;
-    let mut cur = 0usize;
-    loop {
-        let next_off = off + read as u64;
-        let next_idx = cur ^ 1;
-        let mut pending = if next_off < end {
-            let n = bufs[next_idx].len().min((end - next_off) as usize);
-            Some(spawn_read(&file, next_off, std::mem::take(&mut bufs[next_idx]), n))
-        } else { None };
-        write_data(data, seg.file_id, off, &bufs[cur][..read]).await?;
-        done.fetch_add(read as u64, Ordering::Relaxed);
-        off = next_off;
-        if off >= end { break; }
-        let handle = pending.take().expect("prefetch scheduled");
-        let (buf, res) = handle.await.map_err(|e| anyhow!("file read task failed: {e}"))?;
-        bufs[next_idx] = buf;
-        read = res?;
-        if read == 0 { return Err(anyhow!("file short at {}", off)); }
-        cur = next_idx;
-    }
-    Ok(())
 }
 
 /// 每条连接只缓存最近的源文件。连续领取同一大文件的分片时避免反复 open。
 async fn send_segment_zerocopy(
-    data: &mut TcpStream, seg: &Segment, chunk: usize, done: &AtomicU64,
+    data: &mut TcpStream, seg: &Segment, chunk: usize, done: &SendProgress,
     cached: &mut Option<(Uuid, std::fs::File)>,
 ) -> Result<()> {
     if cached.as_ref().is_none_or(|(id, _)| *id != seg.file_id) {
@@ -342,25 +358,22 @@ async fn send_segment_zerocopy(
         let n = (end - off).min(chunk as u64) as usize;
         crate::proto::frame::write_data_header(data, seg.file_id, off, n as u32).await?;
         super::zerocopy::send_payload(data, file, off, n).await?;
+        done.record(seg.file_id, off, n as u64);
         off += n as u64;
-        done.fetch_add(n as u64, Ordering::Relaxed);
     }
     Ok(())
 }
-
-const SMALL_FILE: u64 = 16 * 1024;
 
 /// 队列按长度降序,进入小文件区后剩余分片都能放入单帧。
 /// 跨文件合并阻塞池调度和网络写,每个文件仍保留独立的标准帧头。
 async fn send_small_files<W: AsyncWriteExt + Unpin>(
     data: &mut W, segments: &Arc<Vec<Segment>>, next: &AtomicUsize,
-    mut first: usize, done: &AtomicU64,
+    mut first: usize, done: &SendProgress,
 ) -> Result<()> {
-    const BATCH: usize = 16;
     let mut buf = Vec::new();
     while first < segments.len() {
-        let start = next.fetch_add(BATCH - 1, Ordering::Relaxed);
-        let end = (start + BATCH - 1).min(segments.len());
+        let start = next.fetch_add(SMALL_BATCH - 1, Ordering::Relaxed);
+        let end = (start + SMALL_BATCH - 1).min(segments.len());
         let segs = segments.clone();
         let (bytes, payload) = tokio::task::spawn_blocking(move || -> Result<_> {
             buf.clear();
@@ -384,7 +397,7 @@ async fn send_small_files<W: AsyncWriteExt + Unpin>(
         }).await??;
         buf = bytes;
         data.write_all(&buf).await?;
-        done.fetch_add(payload, Ordering::Relaxed);
+        done.bytes.fetch_add(payload, Ordering::Relaxed);
         first = next.fetch_add(1, Ordering::Relaxed);
     }
     Ok(())
@@ -399,7 +412,7 @@ async fn connect_any(addrs: &[SocketAddr]) -> Result<TcpStream> {
 #[allow(clippy::too_many_arguments)]
 async fn send_worker(
     addrs: &[SocketAddr], segments: &Arc<Vec<Segment>>, next: &Arc<AtomicUsize>,
-    first_seg: usize, chunk: usize, done: &AtomicU64, sid: Uuid,
+    first_seg: usize, chunk: usize, done: &SendProgress, sid: Uuid,
     tls_cfg: Option<Arc<rustls::ClientConfig>>, zerocopy: bool,
 ) -> Result<()> {
     let mut data = match connect_any(addrs).await {
@@ -410,12 +423,7 @@ async fn send_worker(
         tracing::warn!("send_worker {sid}: DataOpen write failed: {e}");
         return Err(e.into());
     }
-    // sendfile 不需要用户态双缓冲,纯小文件队列也只需批量写缓冲。
-    let mut bufs = if zerocopy || segments[first_seg].len <= SMALL_FILE {
-        [Vec::new(), Vec::new()]
-    } else {
-        [vec![0; chunk], vec![0; chunk]]
-    };
+    let mut source = BufferedSource::default();
     let mut idx = first_seg;
     if let Some(client_cfg) = tls_cfg {
         let buf = crate::transfer::TLS_STREAM_BUF;
@@ -428,7 +436,7 @@ async fn send_worker(
                 send_small_files(&mut tls, segments, next, idx, done).await?;
                 break;
             }
-            send_segment_buffered(&mut tls, seg, &mut bufs, done).await?;
+            source.send(&mut tls, seg, chunk, done).await?;
             idx = next.fetch_add(1, Ordering::Relaxed);
         }
         // 关键:TLS 1.3 服务端握手后会发 NewSessionTicket 等记录。发送端若从不读取
@@ -454,7 +462,7 @@ async fn send_worker(
             if zerocopy {
                 send_segment_zerocopy(&mut data, seg, chunk, done, &mut cached).await?;
             } else {
-                send_segment_buffered(&mut data, seg, &mut bufs, done).await?;
+                source.send(&mut data, seg, chunk, done).await?;
             }
             idx = next.fetch_add(1, Ordering::Relaxed);
         }
@@ -514,7 +522,7 @@ fn walk_root(abs: &str) -> Result<WalkOut> {
                         let ep = entry.path();
                         let ename = ep.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
                         let child_rel = format!("{parent_rel}/{ename}");
-                        walk_entry(&ep.to_string_lossy(), &child_rel, &mut local)?;
+                        walk_entry(&ep, &child_rel, &mut local)?;
                     }
                     Ok(local)
                 })
@@ -529,26 +537,26 @@ fn walk_root(abs: &str) -> Result<WalkOut> {
             let ep = entry.path();
             let ename = ep.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
             let child_rel = format!("{name}/{ename}");
-            walk_entry(&ep.to_string_lossy(), &child_rel, &mut out)?;
+            walk_entry(&ep, &child_rel, &mut out)?;
         }
     }
     Ok(out)
 }
 
-fn walk_entry(abs: &str, rel: &str, out: &mut WalkOut) -> Result<()> {
-    let p = Path::new(abs);
+fn walk_entry(p: &Path, rel: &str, out: &mut WalkOut) -> Result<()> {
+    let metadata = std::fs::metadata(p)?;
     let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-    if p.is_dir() {
+    if metadata.is_dir() {
         out.metas.push(FileMeta { id: Uuid::new_v4(), name: name.clone(), rel_path: rel.to_string(), size: 0, kind: FileKind::Dir, hash: None });
         for entry in std::fs::read_dir(p)? {
             let entry = entry?;
             let ep = entry.path();
             let ename = ep.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
             let child_rel = format!("{rel}/{ename}");
-            walk_entry(&ep.to_string_lossy(), &child_rel, out)?;
+            walk_entry(&ep, &child_rel, out)?;
         }
     } else {
-        let size = crate::misc::source_len(p)?;
+        let size = metadata.len();
         let id = Uuid::new_v4();
         out.map.insert(id, p.to_path_buf());
         out.metas.push(FileMeta { id, name, rel_path: rel.to_string(), size, kind: FileKind::File, hash: None });
@@ -578,7 +586,9 @@ mod tests {
         assert_eq!(connection_budget(16, 0, 0, true), 1);
         assert_eq!(connection_budget(16, 4096, 10, false), 1);
         assert_eq!(connection_budget(16, 128 << 20, 1, true), 8);
-        assert_eq!(connection_budget(16, 128 << 20, 1, false), 16);
+        assert_eq!(connection_budget(16, 128 << 20, 1, false), 8);
+        assert_eq!(connection_budget(16, 256 << 20, 1, false), 16);
+        assert_eq!(connection_budget(16, 4096 * 1000, 1000, false), 4);
         assert_eq!(connection_budget(4, 4096, 1000, true), 4);
         assert_eq!(connection_budget(1, 1 << 30, 1, false), 1);
     }
@@ -588,7 +598,7 @@ mod tests {
         let id = Uuid::new_v4();
         let size = 100 * 1024 * 1024;
         let (manifest, map) = manifest_with(vec![meta(id, size)]);
-        let segs = plan_segments(&manifest, &map, 16, 8 * 1024 * 1024);
+        let segs = plan_segments(&manifest, &map, 16, 8 * 1024 * 1024, 1024 * 1024);
         assert_eq!(segs.len(), 64, "should split into conns*4 units");
         let mut ranges: Vec<(u64, u64)> = segs.iter().map(|s| (s.offset, s.offset + s.len)).collect();
         ranges.sort();
@@ -602,17 +612,28 @@ mod tests {
     fn plan_segments_small_files_not_split_and_zero_skipped() {
         let (a, b, z) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let (manifest, map) = manifest_with(vec![meta(a, 1024 * 1024), meta(b, 7 * 1024 * 1024), meta(z, 0)]);
-        let segs = plan_segments(&manifest, &map, 16, 8 * 1024 * 1024);
+        let segs = plan_segments(&manifest, &map, 16, 8 * 1024 * 1024, 1024 * 1024);
         assert_eq!(segs.len(), 2, "small files are one unit each; zero-byte skipped");
         assert_eq!(segs.iter().map(|s| s.len).sum::<u64>(), 8 * 1024 * 1024);
         assert_eq!(segs.iter().filter(|s| s.file_id == z).count(), 0);
     }
 
     #[test]
+    fn unaligned_file_has_one_short_frame() {
+        let chunk = 1024 * 1024;
+        let size = 128 * chunk + 65563;
+        let (manifest, map) = manifest_with(vec![meta(Uuid::new_v4(), size)]);
+        let segs = plan_segments(&manifest, &map, 16, 8 * chunk, chunk);
+        assert!(segs.iter().all(|s| s.offset % chunk == 0));
+        assert_eq!(segs.iter().map(|s| s.len.div_ceil(chunk)).sum::<u64>(), size.div_ceil(chunk));
+        assert_eq!(segs.iter().map(|s| s.len).sum::<u64>(), size);
+    }
+
+    #[test]
     fn plan_segments_uses_min_unit_granularity() {
         let id = Uuid::new_v4();
         let (manifest, map) = manifest_with(vec![meta(id, 8 * 1024 * 1024)]);
-        let segs = plan_segments(&manifest, &map, 16, 8 * 1024 * 1024);
+        let segs = plan_segments(&manifest, &map, 16, 8 * 1024 * 1024, 1024 * 1024);
         assert_eq!(segs.len(), 32); // 8 MiB / 256 KiB min unit
         assert!(segs.iter().all(|s| s.len == 256 * 1024));
     }
@@ -622,7 +643,7 @@ mod tests {
         let id = Uuid::new_v4();
         let size = 7 * 1024 * 1024;
         let (manifest, map) = manifest_with(vec![meta(id, size)]);
-        let segs = plan_segments(&manifest, &map, 16, 8 * 1024 * 1024);
+        let segs = plan_segments(&manifest, &map, 16, 8 * 1024 * 1024, 1024 * 1024);
         assert_eq!(segs.len(), 28, "7 MiB in 256 KiB units");
         assert_eq!(segs.iter().map(|s| s.len).sum::<u64>(), size);
         assert!(segs.windows(2).all(|w| w[0].len >= w[1].len));
@@ -633,7 +654,7 @@ mod tests {
         let id = Uuid::new_v4();
         let size = 1024 * 1024 * 1024; // 1 GiB
         let (manifest, map) = manifest_with(vec![meta(id, size)]);
-        let segs = plan_segments(&manifest, &map, 16, 8 * 1024 * 1024);
+        let segs = plan_segments(&manifest, &map, 16, 8 * 1024 * 1024, 1024 * 1024);
         assert_eq!(segs.len(), 128, "1 GiB in 8 MiB work units");
         assert!(segs.iter().all(|s| s.len == 8 * 1024 * 1024));
         assert_eq!(segs.iter().map(|s| s.len).sum::<u64>(), size);

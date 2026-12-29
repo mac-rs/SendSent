@@ -106,15 +106,10 @@ impl Part {
     }
 }
 
-struct PendingWrite {
-    handle: tokio::task::JoinHandle<(Vec<u8>, std::io::Result<()>)>,
-    part: Arc<Part>,
-    len: usize,
-    buf_idx: usize,
-}
-
 struct DrainState {
-    parts: HashMap<Uuid, Arc<Part>>,
+    parts: HashMap<Uuid, Part>,
+    buffer_reads: bool,
+    tracker: Option<Arc<super::verify::Tracker>>,
     total_done: AtomicU64, total: u64, notify: Notify,
     writer: AtomicWriter,
     staged_dir: Option<(PathBuf, PathBuf)>,
@@ -126,24 +121,22 @@ struct DrainState {
     files_started: AtomicUsize,
 }
 
-/// 等待一次定位写完成、回收缓冲并更新进度/完成计数。
-async fn finish_write(p: PendingWrite, state: &DrainState, bufs: &mut [Vec<u8>; 2]) -> std::io::Result<()> {
-    let (buf, res) = p.handle.await
-        .map_err(|e| std::io::Error::other(format!("write task failed: {e}")))?;
-    bufs[p.buf_idx] = buf;
-    res?;
-    let prev = p.part.received.fetch_add(p.len as u64, Ordering::Relaxed);
-    if prev == 0 { state.files_started.fetch_add(1, Ordering::Relaxed); }
-    state.total_done.fetch_add(p.len as u64, Ordering::Relaxed);
-    if prev + p.len as u64 == p.part.size {
-        // 小清单保留分片句柄到提交后,避免 macOS 在校验/改名前同步等待 close。
-        // 大清单及时释放已完成文件,单帧文件始终直接关闭。
-        if state.parts.len() > 16 { p.part.file.lock().unwrap().take(); }
-        if state.files_remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
-            state.notify.notify_one();
+impl DrainState {
+    fn written(&self, file_id: Uuid, part: &Part, offset: u64, len: u64) {
+        if let Some(tracker) = &self.tracker {
+            tracker.record(file_id, offset, len);
+        }
+        let prev = part.received.fetch_add(len, Ordering::Relaxed);
+        if prev == 0 { self.files_started.fetch_add(1, Ordering::Relaxed); }
+        self.total_done.fetch_add(len, Ordering::Relaxed);
+        if prev + len == part.size {
+            // 小清单保留分片句柄到提交后,避免 macOS 在校验/改名前同步等待 close。
+            if self.parts.len() > 16 { part.file.lock().unwrap().take(); }
+            if self.files_remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+                self.notify.notify_one();
+            }
         }
     }
-    Ok(())
 }
 
 pub async fn run_receiver(
@@ -257,8 +250,8 @@ pub async fn run_receiver(
             .map_err(|e| anyhow::anyhow!("drain state task failed: {e}"))
             .and_then(|r| r)
     };
-    let state = match state_res {
-        Ok(s) => Arc::new(s), Err(e) => {
+    let mut state = match state_res {
+        Ok(s) => s, Err(e) => {
             write_ctrl!(MsgType::Error, &postcard::to_stdvec(&ErrorMsg { code: ErrorCode::WriteFailed, message: e.to_string() })?);
             let _ = events.send(TransferEvent::Finished { session_id, state: FinishedState::Failed,
                 error: Some(ErrorPayload { code: ErrorCode::WriteFailed, message: e.to_string() }) });
@@ -271,6 +264,11 @@ pub async fn run_receiver(
         }
     };
 
+    let pipeline = if hello.verify {
+        super::verify::Pipeline::start(state.parts.iter().map(|(&id, p)| (id, p.size, &p.path)), false)
+    } else { None };
+    state.tracker = pipeline.as_ref().map(|job| job.tracker.clone());
+    let state = Arc::new(state);
     let prog_state = state.clone(); let prog_events = events.clone();
     let prog = tokio::spawn(async move {
         let mut meter = crate::transfer::meter::SpeedMeter::new(Duration::from_secs(2));
@@ -331,7 +329,7 @@ pub async fn run_receiver(
     // 两端并行校验。这里读的是实际落盘的临时文件,不会误读同名旧文件。
     let verified = if complete && hello.verify {
         let paths = state.parts.iter().map(|(&id, part)| (id, part.path.clone())).collect();
-        let actual = super::hash_files(paths).await;
+        let actual = super::verify::hashes(paths, pipeline).await;
         match (actual, read_ctrl!()) {
             (Ok(hashes), Ok((MsgType::VerifyInfo, payload))) => {
                 postcard::from_bytes::<VerifyInfo>(&payload).is_ok_and(|info| hashes_match(hashes, info))
@@ -468,19 +466,23 @@ fn build_drain_state(manifest: &Manifest, save_dir: &Path, session_id: Uuid) -> 
             files_remaining += 1;
         }
         let part = Part { path, size: f.size, received: AtomicU64::new(0), file: Default::default() };
-        anyhow::ensure!(parts.insert(f.id, Arc::new(part)).is_none(), "duplicate file id");
+        anyhow::ensure!(parts.insert(f.id, part).is_none(), "duplicate file id");
     }
     Ok(DrainState {
-        parts, total_done: AtomicU64::new(0), total: manifest.total_size,
+        buffer_reads: parts.len() >= 32 && parts.values().all(|p| p.size <= super::SMALL_FILE),
+        parts, tracker: None, total_done: AtomicU64::new(0), total: manifest.total_size,
         notify: Notify::new(), writer, staged_dir, failed: AtomicBool::new(false),
         active_drains: AtomicUsize::new(0), files_remaining: AtomicUsize::new(files_remaining),
         files_started: AtomicUsize::new(0),
     })
 }
 
-async fn drain_stream(data: DataStream, state: &DrainState) {
+async fn drain_stream(data: DataStream, state: &Arc<DrainState>) {
     state.active_drains.fetch_add(1, Ordering::Relaxed);
     match data {
+        DataStream::Plain(s) if state.buffer_reads => {
+            drain_inner(tokio::io::BufReader::with_capacity(64 * 1024, s), state).await;
+        }
         DataStream::Plain(s) => { let _ = drain_inner(s, state).await; }
         DataStream::Tls(s) => {
             let mut s = drain_inner(s, state).await;
@@ -492,52 +494,81 @@ async fn drain_stream(data: DataStream, state: &DrainState) {
     state.notify.notify_one(); // drain 结束,通知 select 重新评估完成状态
 }
 
-async fn drain_inner<R: AsyncReadExt + Unpin>(mut reader: R, state: &DrainState) -> R {
-    // 双缓冲:读下一帧(网络)与上一帧的 pwrite(阻塞线程池)重叠;两缓冲按实际帧长
-    // 惰性增长并复用,避免每帧分配,也避免小 chunk/小文件场景预分配 2×1 MiB。
-    let mut bufs: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
-    let mut free_idx = 0usize;
-    let mut pending: Option<PendingWrite> = None;
-    loop {
-        let (file_id, offset, len) = match read_data_header(&mut reader).await {
-            Ok(v) => v, Err(_) => break,
-        };
-        let Some(part) = state.parts.get(&file_id) else {
-            state.failed.store(true, Ordering::Relaxed);
-            break;
-        };
-        if len == 0 || offset > part.size || len as u64 > part.size - offset {
-            state.failed.store(true, Ordering::Relaxed);
-            break;
+#[derive(Default)]
+struct WriteBatch {
+    bytes: Vec<u8>,
+    frames: Vec<(Uuid, u64, usize)>,
+}
+
+impl WriteBatch {
+    // 大帧仍逐帧流水写；单帧小文件合并到同一阻塞任务，不依赖发送端的批次边界。
+    async fn read<R: AsyncReadExt + Unpin>(&mut self, reader: &mut R, state: &DrainState) -> bool {
+        let mut used = 0;
+        while self.frames.len() < super::SMALL_BATCH {
+            let Ok((id, offset, len)) = read_data_header(reader).await else { return false; };
+            let Some(part) = state.parts.get(&id) else {
+                state.failed.store(true, Ordering::Relaxed);
+                return false;
+            };
+            if len == 0 || offset > part.size || len as u64 > part.size - offset {
+                state.failed.store(true, Ordering::Relaxed);
+                return false;
+            }
+            let end = used + len;
+            if self.bytes.len() < end {
+                if used == 0 { self.bytes = vec![0; end]; }
+                else { self.bytes.resize(end, 0); }
+            }
+            if reader.read_exact(&mut self.bytes[used..end]).await.is_err() {
+                state.failed.store(true, Ordering::Relaxed);
+                return false;
+            }
+            self.frames.push((id, offset, len));
+            used = end;
+            if part.size > super::SMALL_FILE || part.size != len as u64 { break; }
         }
-        if bufs[free_idx].len() < len {
-            bufs[free_idx] = vec![0u8; len];
-        }
-        if reader.read_exact(&mut bufs[free_idx][..len]).await.is_err() { break; }
-        // 写满双缓冲前先回收上一个写任务(同时补记进度/完成计数)。
-        if let Some(p) = pending.take()
-            && let Err(e) = finish_write(p, state, &mut bufs).await
-        {
-            tracing::error!("write_at failed: {e}");
-            state.failed.store(true, Ordering::Relaxed);
-            state.notify.notify_waiters();
-            return reader;
-        }
-        let buf = std::mem::take(&mut bufs[free_idx]);
-        let target = part.clone();
-        let handle = tokio::task::spawn_blocking(move || {
-            let result = target.write(offset, &buf[..len]);
-            (buf, result)
-        });
-        pending = Some(PendingWrite { handle, part: part.clone(), len, buf_idx: free_idx });
-        free_idx ^= 1;
+        true
     }
-    if let Some(p) = pending.take()
-        && let Err(e) = finish_write(p, state, &mut bufs).await
-    {
-        tracing::error!("write_at failed: {e}");
+
+    fn write(mut self, state: &DrainState) -> std::io::Result<Self> {
+        let mut start = 0;
+        for (id, offset, len) in self.frames.drain(..) {
+            let part = &state.parts[&id];
+            part.write(offset, &self.bytes[start..start + len])?;
+            state.written(id, part, offset, len as u64);
+            start += len;
+        }
+        Ok(self)
+    }
+}
+
+async fn drain_batches<R: AsyncReadExt + Unpin>(reader: &mut R, state: &Arc<DrainState>) -> Result<()> {
+    let mut batch = WriteBatch::default();
+    let mut pending: Option<tokio::task::JoinHandle<std::io::Result<WriteBatch>>> = None;
+    loop {
+        let more = batch.read(reader, state).await;
+        // 回收上一批的内存。EOF 时也要提交本批已完整接收的帧。
+        let spare = match pending.take() {
+            Some(handle) => handle.await??,
+            None => WriteBatch::default(),
+        };
+        if batch.frames.is_empty() { break; }
+        let target = state.clone();
+        let task = tokio::task::spawn_blocking(move || batch.write(&target));
+        if !more {
+            task.await??;
+            break;
+        }
+        pending = Some(task);
+        batch = spare;
+    }
+    Ok(())
+}
+
+async fn drain_inner<R: AsyncReadExt + Unpin>(mut reader: R, state: &Arc<DrainState>) -> R {
+    if let Err(e) = drain_batches(&mut reader, state).await {
+        tracing::error!("write failed: {e}");
         state.failed.store(true, Ordering::Relaxed);
-        state.notify.notify_waiters();
     }
     reader
 }
@@ -549,6 +580,31 @@ fn all_files_complete(state: &DrainState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn short_last_batch_preserves_only_complete_frames() {
+        let session_id = Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("ss-batch-{session_id}"));
+        let files: Vec<_> = (0..19).map(|i| FileMeta {
+            id: Uuid::new_v4(), name: i.to_string(), rel_path: i.to_string(),
+            size: 3, kind: FileKind::File, hash: None,
+        }).collect();
+        let manifest = Manifest { session_id, files, total_size: 57, total_count: 19 };
+        let state = Arc::new(build_drain_state(&manifest, &root, session_id).unwrap());
+        let mut wire = Vec::new();
+        for file in &manifest.files {
+            crate::proto::frame::write_data(&mut wire, file.id, 0, b"abc").await.unwrap();
+        }
+        wire.pop();
+        drain_inner(wire.as_slice(), &state).await;
+        assert!(state.failed.load(Ordering::Relaxed));
+        assert_eq!(state.total_done.load(Ordering::Relaxed), 54);
+        for file in &manifest.files[..18] {
+            assert_eq!(std::fs::read(&state.parts[&file.id].path).unwrap(), b"abc");
+        }
+        assert!(!state.parts[&manifest.files[18].id].path.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn verification_requires_each_file_exactly_once() {

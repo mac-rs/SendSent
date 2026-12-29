@@ -82,7 +82,6 @@ pub fn init(data_dir: PathBuf, save_dir: PathBuf, port: u16, sink: Option<EventS
         return 3;
     }
     let _ = std::fs::create_dir_all(&save_dir);
-    let _ = rustls::crypto::ring::default_provider().install_default();
 
     let identity = match store::load_or_create(&data_dir, store::current_platform(), "device") {
         Ok(i) => i,

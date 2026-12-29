@@ -55,7 +55,6 @@ pub fn run() {
     {
         let _ = tracing_subscriber::fmt::try_init();
     }
-    rustls::crypto::ring::default_provider().install_default().expect("ring provider");
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())

@@ -9,7 +9,6 @@ use sendsent_lib::transfer::sender::run_sender;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Once;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -20,10 +19,7 @@ fn identity(name: &str) -> Identity {
 
 type TlsCfg = sendsent_lib::transfer::tls::TlsConfig;
 
-static INIT_RING: Once = Once::new();
-
 fn dummy_tls_config() -> TlsCfg {
-    INIT_RING.call_once(|| rustls::crypto::ring::default_provider().install_default().unwrap());
     let tmp = std::env::temp_dir().join(format!("ss-dummy-tls-{}", Uuid::new_v4()));
     let cfg = sendsent_lib::transfer::tls::load_or_generate_tls_config(&tmp).unwrap();
     let _ = fs::remove_dir_all(&tmp);
@@ -454,6 +450,9 @@ async fn transfer_benchmark() {
         ("plain", 1, 128 * block.len(), false, false),
         ("tls", 1, 128 * block.len(), true, false),
         ("verify", 1, 128 * block.len(), false, true),
+        ("tls-verify", 1, 128 * block.len() + 157, true, true),
+        ("unaligned", 1, 128 * block.len() + 65563, false, false),
+        ("medium", 512, 128 * 1024, false, false),
         ("small", 1000, 4096, false, false),
         ("small-verify", 1000, 4096, false, true),
     ] {

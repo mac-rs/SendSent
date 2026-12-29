@@ -51,8 +51,10 @@
 ┌────────┐   mDNS 自动发现 (_sendsent._tcp.local. : 52225)   ┌────────┐
 │ 设备 A │ ──────────────────────────────────────────────── │ 设备 B │
 └────────┘   1 条控制连接 + N 条数据连接(TLS 可选)          └────────┘
-             大文件区间分片并行 · 小文件批量发送 · 可选 SHA-256 校验
+             大文件按区间并行 · 小文件批量收发 · 可选 SHA-256 校验
 ```
+
+启用校验后，两端会在传输期间按顺序回读已完成的连续区间，接收端从临时文件计算 SHA-256。每端只对本次传输中最大的文件启用此优化，且文件至少为 8 MiB。其他文件以及乱序区间过多的文件在传输结束后完整校验。
 
 传输引擎是一个共享 Rust core,桌面 / iOS / Android 三端链接同一份代码,行为完全一致。设计文档与实现计划见 [`docs/superpowers/`](docs/superpowers/),产品介绍页见 [`website/`](website/index.html)。
 
@@ -101,7 +103,7 @@ cargo test --locked          # 单元测试和真实 TCP 回环测试
 
 ### 传输性能基准
 
-在 `src-tauri/` 下运行以下命令。基准用真实 TCP 回环连接和临时文件，分别测量 128 MiB 单文件的明文、TLS、明文加校验，以及 1000 个 4 KiB 文件开启和关闭校验的耗时。
+在 `src-tauri/` 下运行以下命令。基准用 TCP 回环连接和临时文件，覆盖约 128 MiB 单文件的明文、TLS、开启校验和分片未对齐场景，以及 512 个 128 KiB 文件和 1000 个 4 KiB 文件的目录。
 
 ```bash
 cargo test --release --locked --no-default-features --test loopback transfer_benchmark -- --ignored --nocapture

@@ -1,6 +1,10 @@
 use anyhow::{Context, Result};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+
+// 所有会话共享同一套算法配置，避免在握手时反复构造 provider。
+static PROVIDER: LazyLock<Arc<rustls::crypto::CryptoProvider>> =
+    LazyLock::new(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
 
 pub type TlsConfig = Arc<rustls::ServerConfig>;
 
@@ -39,7 +43,8 @@ fn load_config(cert_pem: &str, key_pem: &str) -> Result<TlsConfig> {
     let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut key_pem.as_bytes())
         .context("parse key")?
         .context("no private key")?;
-    let config = rustls::ServerConfig::builder()
+    let config = rustls::ServerConfig::builder_with_provider(PROVIDER.clone())
+        .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .context("build tls config")?;
@@ -47,7 +52,8 @@ fn load_config(cert_pem: &str, key_pem: &str) -> Result<TlsConfig> {
 }
 
 pub fn make_client_config() -> Arc<rustls::ClientConfig> {
-    let config = rustls::ClientConfig::builder()
+    let config = rustls::ClientConfig::builder_with_provider(PROVIDER.clone())
+        .with_safe_default_protocol_versions().expect("default TLS versions")
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(NoVerify))
         .with_no_client_auth();
@@ -88,7 +94,7 @@ impl rustls::client::danger::ServerCertVerifier for NoVerify {
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::ring::default_provider()
+        PROVIDER
             .signature_verification_algorithms
             .supported_schemes()
     }
@@ -97,14 +103,8 @@ impl rustls::client::danger::ServerCertVerifier for NoVerify {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Once;
-
-    static INIT_RING: Once = Once::new();
-    fn ensure_ring() { INIT_RING.call_once(|| rustls::crypto::ring::default_provider().install_default().unwrap()); }
-
     #[test]
     fn gen_load_roundtrip() {
-        ensure_ring();
         let tmp = std::env::temp_dir().join(format!("ss-tls-{}", uuid::Uuid::new_v4()));
         let _cfg = load_or_generate_tls_config(&tmp).unwrap();
         let _cfg2 = load_or_generate_tls_config(&tmp).unwrap();
@@ -113,7 +113,6 @@ mod tests {
 
     #[test]
     fn client_config_constructs() {
-        ensure_ring();
         let _ = make_client_config();
     }
 }
