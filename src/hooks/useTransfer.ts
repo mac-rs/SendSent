@@ -72,15 +72,16 @@ export function useTransfer() {
             };
           });
         } else {
+          const completed = ev.state === "completed";
           setProgress((cur) => {
             const prev = cur[ev.session_id];
             return {
               ...cur,
               [ev.session_id]: {
                 session_id: ev.session_id,
-                bytes_done: prev?.bytes_done ?? 0,
+                bytes_done: completed ? (prev?.bytes_total ?? prev?.bytes_done ?? 0) : (prev?.bytes_done ?? 0),
                 bytes_total: prev?.bytes_total ?? 0,
-                files_done: prev?.files_done ?? 0,
+                files_done: completed ? (prev?.files_total ?? prev?.files_done ?? 0) : (prev?.files_done ?? 0),
                 files_total: prev?.files_total ?? 0,
                 speed_bps: 0,
                 done: true,

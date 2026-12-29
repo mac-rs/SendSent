@@ -66,7 +66,11 @@ function ItemNames({ p }: { p: ProgressView }) {
 }
 
 function TransferRow({ p, compact }: { p: ProgressView; compact?: boolean }) {
-  const pct = p.bytes_total ? Math.min((p.bytes_done / p.bytes_total) * 100, 100) : 0;
+  const pct = p.done && !p.error
+    ? 100
+    : p.bytes_total
+      ? Math.min((p.bytes_done / p.bytes_total) * 100, 100)
+      : 0;
   const stateClass = p.done
     ? (p.error ? "failed" : "done")
     : "in-progress";

@@ -117,8 +117,6 @@ struct DrainState {
     active_drains: AtomicUsize,
     /// 尚未收完的非空文件数;达到 0 即全量完成,避免每帧 O(文件数) 扫描。
     files_remaining: AtomicUsize,
-    /// 已开始接收(收到首块)的文件数;进度事件 O(1) 读取。
-    files_started: AtomicUsize,
 }
 
 impl DrainState {
@@ -127,7 +125,6 @@ impl DrainState {
             tracker.record(file_id, offset, len);
         }
         let prev = part.received.fetch_add(len, Ordering::Relaxed);
-        if prev == 0 { self.files_started.fetch_add(1, Ordering::Relaxed); }
         self.total_done.fetch_add(len, Ordering::Relaxed);
         if prev + len == part.size {
             // 小清单保留分片句柄到提交后,避免 macOS 在校验/改名前同步等待 close。
@@ -277,7 +274,8 @@ pub async fn run_receiver(
             tokio::time::sleep(Duration::from_millis(200)).await;
             let done = prog_state.total_done.load(Ordering::Relaxed);
             meter.record(std::time::Instant::now(), done);
-            let files_done = prog_state.files_started.load(Ordering::Relaxed) as u64;
+            let files_done = files_total
+                .saturating_sub(prog_state.files_remaining.load(Ordering::Acquire) as u64);
             let _ = prog_events.send(TransferEvent::Progress { session_id, state: SessionState::Transferring,
                 bytes_done: done, bytes_total: prog_state.total, files_done, files_total, speed_bps: meter.bps() });
             if done >= prog_state.total { break; }
@@ -321,10 +319,17 @@ pub async fn run_receiver(
         if let DataStream::Tls(mut s) = s { let _ = s.shutdown().await; }
     }
     prog.abort();
+    let _ = prog.await;
 
     let done = state.total_done.load(Ordering::Relaxed);
     let complete = !state.failed.load(Ordering::Relaxed) && all_files_complete(&state) && done == state.total;
     tracing::info!("drain ended: done={done} total={} complete={complete} active={}", state.total, state.active_drains.load(Ordering::Relaxed));
+    // 定时进度任务已停止,补发最终快照(完成时即 100%),避免前端停留在最后一次 200ms 采样。
+    let files_total = state.parts.len() as u64;
+    let files_done = files_total
+        .saturating_sub(state.files_remaining.load(Ordering::Acquire) as u64);
+    let _ = events.send(TransferEvent::Progress { session_id, state: SessionState::Finalizing,
+        bytes_done: done, bytes_total: state.total, files_done, files_total, speed_bps: 0 });
 
     // 两端并行校验。这里读的是实际落盘的临时文件,不会误读同名旧文件。
     let verified = if complete && hello.verify {
@@ -473,7 +478,6 @@ fn build_drain_state(manifest: &Manifest, save_dir: &Path, session_id: Uuid) -> 
         parts, tracker: None, total_done: AtomicU64::new(0), total: manifest.total_size,
         notify: Notify::new(), writer, staged_dir, failed: AtomicBool::new(false),
         active_drains: AtomicUsize::new(0), files_remaining: AtomicUsize::new(files_remaining),
-        files_started: AtomicUsize::new(0),
     })
 }
 
