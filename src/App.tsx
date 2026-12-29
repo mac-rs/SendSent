@@ -7,6 +7,7 @@
 // 平台布局的细节(标题栏 / sidebar / tab bar / sheet)全部由 platforms/* 接管
 
 import { useEffect, useMemo, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { usePeers } from "./hooks/usePeers";
 import { useTransfer } from "./hooks/useTransfer";
 import { usePlatform } from "./lib/platform";
@@ -48,6 +49,20 @@ export default function App() {
     const root = document.documentElement;
     if (theme === "auto") root.removeAttribute("data-theme");
     else root.setAttribute("data-theme", theme);
+
+    // 同步原生窗口底色,避免调整窗口大小/首帧时露出白色背景。
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const applyWindowBg = () => {
+      const dark = theme === "dark" || (theme === "auto" && mq.matches);
+      // 与 macos.css 的壁纸基色保持一致
+      const color = dark ? "#0a0e27" : "#f1eef7";
+      getCurrentWindow().setBackgroundColor(color).catch(() => {});
+    };
+    applyWindowBg();
+    if (theme !== "auto") return;
+    mq.addEventListener("change", applyWindowBg);
+    return () => mq.removeEventListener("change", applyWindowBg);
   }, [theme]);
 
   // ── Toast 工具 ────────────────────────────────────────────

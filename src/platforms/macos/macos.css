@@ -7,32 +7,28 @@
   display: grid;
   grid-template-columns: 1fr;
   grid-template-rows: 44px 1fr;
-  height: 100vh;
+  width: 100%;
+  height: 100%;
   overflow: hidden;
-  background: var(--bg);
+  /* 壁纸直接铺在根容器上,不用 fixed 伪元素,避免缩放窗口时露出底层白色 */
+  background-color: #0a0e27;
+  background-image:
+    radial-gradient(circle at 18% 24%, rgba(255, 107, 157, 0.18) 0%, transparent 38%),
+    radial-gradient(circle at 82% 12%, rgba(255, 167, 81, 0.16) 0%, transparent 40%),
+    radial-gradient(circle at 12% 88%, rgba(79, 172, 254, 0.18) 0%, transparent 42%),
+    radial-gradient(circle at 88% 92%, rgba(157, 78, 221, 0.16) 0%, transparent 45%),
+    linear-gradient(135deg, #0a0e27 0%, #1a0b2e 50%, #16213e 100%);
   color: var(--text);
   font-family: var(--font-text);
   -webkit-font-smoothing: antialiased;
   position: relative;
 }
 
-/* ── Wallpaper behind window ────────────────────────────────── */
-.app.macos.desktop::before {
-  content: "";
-  position: fixed; inset: 0;
-  background:
-    radial-gradient(circle at 18% 24%, rgba(255, 107, 157, 0.18) 0%, transparent 38%),
-    radial-gradient(circle at 82% 12%, rgba(255, 167, 81, 0.16) 0%, transparent 40%),
-    radial-gradient(circle at 12% 88%, rgba(79, 172, 254, 0.18) 0%, transparent 42%),
-    radial-gradient(circle at 88% 92%, rgba(157, 78, 221, 0.16) 0%, transparent 45%),
-    linear-gradient(135deg, #0a0e27 0%, #1a0b2e 50%, #16213e 100%);
-  z-index: -1;
-}
-
 /* 亮色主题:浅色壁纸(暗色主题保持上方深色壁纸不变) */
-:root[data-theme="light"] .app.macos.desktop::before,
-:root:not([data-theme]) .app.macos.desktop::before {
-  background:
+:root[data-theme="light"] .app.macos.desktop,
+:root:not([data-theme]) .app.macos.desktop {
+  background-color: #f1eef7;
+  background-image:
     radial-gradient(circle at 18% 24%, rgba(255, 107, 157, 0.13) 0%, transparent 38%),
     radial-gradient(circle at 82% 12%, rgba(255, 167, 81, 0.11) 0%, transparent 40%),
     radial-gradient(circle at 12% 88%, rgba(79, 172, 254, 0.15) 0%, transparent 42%),
@@ -40,8 +36,9 @@
     linear-gradient(135deg, #f4f4f8 0%, #efeaf6 50%, #eef3fa 100%);
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .app.macos.desktop::before {
-    background:
+  :root:not([data-theme]) .app.macos.desktop {
+    background-color: #0a0e27;
+    background-image:
       radial-gradient(circle at 18% 24%, rgba(255, 107, 157, 0.18) 0%, transparent 38%),
       radial-gradient(circle at 82% 12%, rgba(255, 167, 81, 0.16) 0%, transparent 40%),
       radial-gradient(circle at 12% 88%, rgba(79, 172, 254, 0.18) 0%, transparent 42%),
@@ -131,10 +128,15 @@
 
 /* ── Body grid ─────────────────────────────────────────────── */
 .app.macos .body {
+  --sidebar-current: var(--sidebar-w);
   display: grid;
-  grid-template-columns: 240px 1fr;
+  grid-template-columns: var(--sidebar-current) 1fr;
   height: 100%;
   overflow: hidden;
+  transition: grid-template-columns 0.34s var(--ease-macos-spring);
+}
+.app.macos .body.collapsed {
+  --sidebar-current: 64px;
 }
 
 /* ── Sidebar ───────────────────────────────────────────────── */
@@ -513,24 +515,20 @@
 .app.macos .toggle input:checked + .switch::after { transform: translateX(14px); }
 
 /* ── Sidebar collapse / expand ────────────────────────── */
-.app.macos .body {
-  transition: grid-template-columns 0.42s var(--ease-macos-spring);
-  grid-template-columns: var(--sidebar-w) 1fr;
-}
-.app.macos .body.collapsed {
-  grid-template-columns: 56px 1fr;
-}
 .app.macos .sidebar {
-  transition: width 0.42s var(--ease-macos-spring),
-              padding 0.42s var(--ease-macos-spring),
-              gap 0.42s var(--ease-macos-spring);
-  width: var(--sidebar-w);
-  overflow: hidden;
+  position: relative;
+  z-index: 5;
+  width: 100%;
+  min-width: 0;
+  transition: padding 0.3s var(--ease-macos-spring),
+              gap 0.3s var(--ease-macos-spring);
 }
+.app.macos .main { position: relative; z-index: 0; }
 .app.macos .body.collapsed .sidebar {
-  width: 56px;
-  padding: 14px 6px 10px;
-  gap: 8px;
+  padding: 12px 10px;
+  gap: 10px;
+  overflow: visible;
+  align-items: center;
 }
 
 /* 默认隐藏折叠专属元素 */
@@ -539,184 +537,205 @@
   display: none;
 }
 
-/* ── 折叠态:本机 ID — 用一个 32×32 居中图标替代圆点 + 文字 ── */
+/* ── 折叠态:本机 ID ── */
 .app.macos .body.collapsed .sidebar-id-icon {
   display: grid;
   place-items: center;
-  width: 32px; height: 32px;
-  margin: 0 auto 2px;
-  border-radius: 8px;
+  width: 40px; height: 40px;
+  margin: 0;
+  border-radius: 12px;
   background: var(--ios-blue-soft);
   color: var(--ios-blue);
   position: relative;
   cursor: default;
+  transition: background 0.16s;
 }
-.app.macos .body.collapsed .sidebar-id-icon::after {
+.app.macos .body.collapsed .sidebar-id-icon:hover {
+  background: var(--ios-blue-soft-strong, var(--ios-blue-soft));
+}
+.app.macos .body.collapsed .sidebar-id-icon svg { width: 18px; height: 18px; }
+.app.macos .body.collapsed .sidebar-id-icon::before {
   content: "";
   position: absolute;
   right: -1px; bottom: -1px;
-  width: 8px; height: 8px;
+  width: 10px; height: 10px;
   border-radius: 50%;
   background: var(--ios-green);
-  box-shadow: 0 0 0 2px var(--bg-elevated);
+  box-shadow: 0 0 0 2px var(--bg), 0 0 6px rgba(52, 199, 89, 0.45);
 }
-.app.macos .body.collapsed .sidebar-id {
-  display: none;
-}
+.app.macos .body.collapsed .sidebar-id { display: none; }
 
-/* ── 折叠态:section 标题/分组 — 完全收起,不再占垂直空间 ── */
-.app.macos .body.collapsed .nav-section-label {
-  height: 0;
-  margin: 0;
-  padding: 0;
-  opacity: 0;
-  overflow: hidden;
-  transition: height 0.32s var(--ease-macos-spring),
-              margin 0.32s var(--ease-macos-spring),
-              opacity 0.18s ease;
-}
+/* ── 折叠态:分组 ── */
 .app.macos .body.collapsed .nav-section {
-  gap: 2px;
-  align-items: center;          /* 折叠时各 nav-item 水平居中 */
+  width: 100%;
+  align-items: center;
+  gap: 4px;
 }
+.app.macos .body.collapsed .nav-section-label { display: none; }
 .app.macos .body.collapsed .nav-section-id {
-  margin-bottom: 4px;
-  padding-bottom: 6px;
+  padding-bottom: 10px;
+  margin-bottom: 2px;
   border-bottom: 0.5px solid var(--separator);
 }
 
-/* ── 折叠态:nav-fav 收藏 — 只显示头像,水平紧贴居中 ── */
-.app.macos .body.collapsed .nav-section-fav {
-  position: relative;
-  display: flex;
-  flex-direction: row;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: center;
-  gap: 4px;
-  width: 100%;
-  min-height: 22px;
-}
-.app.macos .body.collapsed .nav-fav {
-  /* 折叠:nav-fav 包装变成 0 尺寸,只有内部 peer-avatar 显形 */
-  display: contents;
-}
-.app.macos .body.collapsed .nav-fav .peer-avatar.small {
-  /* 头像在水平方向跟 flex 流走,自动被父 justify-content: center 拉中 */
-  width: 22px;
-  height: 22px;
-  font-size: 10px;
-  border-radius: 6px;
-  display: grid;
-  place-items: center;
-  flex: 0 0 22px;
-}
-.app.macos .body.collapsed .nav-fav .nav-label {
-  /* 折叠时彻底隐藏文字 */
-  display: none;
-}
-.app.macos .body.collapsed .nav-fav-more {
-  display: contents;
-}
-.app.macos .body.collapsed .nav-empty {
-  display: none;
-}
-
-/* ── 折叠态:底部 footer 只保留居中的小刷新按钮 ── */
-.app.macos .body.collapsed .sidebar-footer {
-  gap: 0;
-  padding-top: 6px;
-  align-items: center;          /* 折叠时刷新按钮水平居中 */
-}
-.app.macos .body.collapsed .refresh-btn {
-  /* button 元素,块级,32×32,内容绝对居中 */
-  position: relative;
-  display: block;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  margin: 0 auto;
-  border: 0;
-  background: transparent;
-  border-radius: 8px;
-  color: var(--text);
-  cursor: pointer;
-  line-height: 0;              /* 屏蔽 button 内部 text 行高 */
-  font-size: 0;
-}
-.app.macos .body.collapsed .refresh-btn > svg {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  display: block;
-  margin: 0;
-  color: currentColor;
-}
-.app.macos .body.collapsed .refresh-btn:hover {
-  background: var(--surface);
-}
-.app.macos .body.collapsed .refresh-btn .nav-label {
-  display: none;
-}
-.app.macos .body.collapsed .shortcut-hints {
-  height: 0;
-  margin: 0;
-  padding: 0;
-  opacity: 0;
-  overflow: hidden;
-  transition: height 0.32s var(--ease-macos-spring),
-              margin 0.32s var(--ease-macos-spring),
-              opacity 0.18s ease;
-}
-
-/* ── 折叠态:nav-item — svg 绝对居中(避免 Safari grid 渲染差异) ── */
+/* ── 折叠态:导航项 ── */
 .app.macos .body.collapsed .nav-item {
   position: relative;
-  display: block;
-  width: 32px;
-  height: 32px;
-  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px; height: 40px;
+  margin: 0;
   padding: 0;
-  font-size: 0;            /* 屏蔽原 13px text font,避免 line-height 撑高 */
+  border-radius: 12px;
+  font-size: 0;
   line-height: 0;
+  transition: background 0.16s ease,
+              color 0.16s ease,
+              transform 0.18s var(--ease-macos-spring),
+              box-shadow 0.16s ease;
 }
+.app.macos .body.collapsed .nav-item::before { display: none; }
 .app.macos .body.collapsed .nav-item > svg {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
+  position: static;
+  transform: none;
   display: block;
   margin: 0;
+  width: 16px; height: 16px;
   color: currentColor;
 }
-.app.macos .body.collapsed .nav-item .nav-label,
-.app.macos .body.collapsed .nav-item .nav-badge {
-  display: none;
-}
-
-/* ── 折叠态:hover nav-item 时给一个 tooltip 风格的小圆角背景 ── */
 .app.macos .body.collapsed .nav-item:hover {
   background: var(--surface);
   padding-left: 0;
+  transform: translateY(-1px);
+}
+.app.macos .body.collapsed .nav-item.active {
+  background: var(--ios-blue);
+  color: #fff;
+  box-shadow: 0 4px 14px rgba(0, 122, 255, 0.32);
+}
+.app.macos .body.collapsed .nav-item.active:hover { transform: none; }
+.app.macos .body.collapsed .nav-item .nav-label { display: none; }
+.app.macos .body.collapsed .nav-item .nav-badge {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  top: -3px; right: -3px;
+  min-width: 16px; height: 16px;
+  margin: 0;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--ios-blue);
+  color: #fff;
+  font: 600 9px/1 var(--font-text);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+.app.macos .body.collapsed .nav-item.active .nav-badge {
+  background: #fff;
+  color: var(--ios-blue);
 }
 
-/* ── 展开/折叠过渡:通用 opacity 淡入淡出 ── */
-.app.macos .body.collapsed .nav-section-label,
-.app.macos .body.collapsed .sidebar-id-text,
-.app.macos .body.collapsed .nav-fav .nav-label,
-.app.macos .body.collapsed .refresh-btn .nav-label {
+/* ── 折叠态:收藏头像 ── */
+.app.macos .body.collapsed .nav-section-fav {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  min-height: 0;
+  padding-top: 10px;
+  border-top: 0.5px solid var(--separator);
+}
+.app.macos .body.collapsed .nav-section-fav.is-empty { display: none; }
+.app.macos .body.collapsed .nav-fav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px; height: 40px;
+  padding: 0;
+  border-radius: 12px;
+  position: relative;
+  transition: background 0.16s;
+}
+.app.macos .body.collapsed .nav-fav:hover { background: var(--surface); }
+.app.macos .body.collapsed .nav-fav .peer-avatar.small {
+  width: 28px; height: 28px;
+  font-size: 12px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.app.macos .body.collapsed .nav-fav .nav-label { display: none; }
+.app.macos .body.collapsed .nav-fav-more { display: flex; }
+.app.macos .body.collapsed .nav-empty { display: none; }
+
+/* ── 折叠态:底部 ── */
+.app.macos .body.collapsed .sidebar-footer {
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+}
+.app.macos .body.collapsed .refresh-btn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px; height: 40px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  border-radius: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background 0.16s, color 0.16s;
+}
+.app.macos .body.collapsed .refresh-btn:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+.app.macos .body.collapsed .refresh-btn > svg {
+  position: static;
+  transform: none;
+  display: block;
+  width: 16px; height: 16px;
+  margin: 0;
+}
+.app.macos .body.collapsed .refresh-btn .nav-label { display: none; }
+.app.macos .body.collapsed .shortcut-hints { display: none; }
+
+/* ── 折叠态 tooltip ── */
+.app.macos .body.collapsed [data-tooltip]::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%) translateX(-4px) scale(0.96);
+  transform-origin: left center;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: rgba(22, 22, 28, 0.92);
+  color: #fff;
+  border: 0.5px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(16px) saturate(180%);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+  font: 500 11px/1.2 var(--font-text);
+  white-space: nowrap;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.18s ease;
+  transition: opacity 0.12s ease,
+              transform 0.16s var(--ease-macos-spring);
+  z-index: 100;
 }
-.app.macos .nav-section-label,
-.app.macos .sidebar-id-text,
-.app.macos .nav-fav .nav-label,
-.app.macos .refresh-btn .nav-label,
-.app.macos .shortcut-hints,
-.app.macos .nav-empty {
-  transition: opacity 0.32s var(--ease-macos-spring) 0.1s;
+.app.macos .body.collapsed [data-tooltip]:hover::after,
+.app.macos .body.collapsed [data-tooltip]:focus-visible::after {
+  opacity: 1;
+  transform: translateY(-50%) translateX(0) scale(1);
+  transition-delay: 0.12s;
 }
 
 /* ── PrefsPanel (Liquid Glass) ──────────────────────────── */

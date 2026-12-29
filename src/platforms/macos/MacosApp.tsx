@@ -80,7 +80,9 @@ export function MacosApp(props: PlatformAppProps) {
         <div className="titlebar-right" data-tauri-drag-region>
           <button
             className="icon-btn"
-            title="折叠侧栏 (⌘B)"
+            title={sidebarCollapsed ? "展开侧栏 (⌘B)" : "折叠侧栏 (⌘B)"}
+            aria-label={sidebarCollapsed ? "展开侧栏" : "折叠侧栏"}
+            aria-expanded={!sidebarCollapsed}
             onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -113,7 +115,11 @@ export function MacosApp(props: PlatformAppProps) {
         <aside className="sidebar">
           <div className="nav-section nav-section-id">
             {/* 折叠态用:小设备图标,带 tooltip 提示本机信息 */}
-            <div className="sidebar-id-icon" title={`本机设备 · 端口 52225 · 在线`}>
+            <div
+              className="sidebar-id-icon"
+              data-tooltip="本机设备 · 端口 52225 · 在线"
+              aria-label="本机设备 · 端口 52225 · 在线"
+            >
               <DevicesIcon size={16} />
             </div>
             <div className="sidebar-id">
@@ -136,7 +142,8 @@ export function MacosApp(props: PlatformAppProps) {
                   onClick={() => setTab(it.id)}
                   role="tab"
                   aria-selected={tab === it.id}
-                  title={it.label}
+                  aria-label={it.label}
+                  data-tooltip={it.label}
                 >
                   <Icon size={14} />
                   <span className="nav-label">{it.label}</span>
@@ -148,16 +155,16 @@ export function MacosApp(props: PlatformAppProps) {
             })}
           </div>
 
-          <div className="nav-section nav-section-fav">
+          <div className={`nav-section nav-section-fav${peers.length === 0 ? " is-empty" : ""}`}>
             <div className="nav-section-label">收藏</div>
             {peers.slice(0, 3).map((p) => (
-              <div className="nav-fav" key={p.device_id} title={p.name}>
+              <div className="nav-fav" key={p.device_id} data-tooltip={p.name}>
                 <div className={`peer-avatar small ${p.platform}`}>{p.name.slice(0, 1).toUpperCase()}</div>
                 <span className="nav-label">{p.name}</span>
               </div>
             ))}
             {peers.length > 3 && (
-              <div className="nav-fav nav-fav-more" title={`还有 ${peers.length - 3} 个`}>
+              <div className="nav-fav nav-fav-more" data-tooltip={`还有 ${peers.length - 3} 个`}>
                 <div className="peer-avatar small more">+{peers.length - 3}</div>
               </div>
             )}
@@ -170,7 +177,8 @@ export function MacosApp(props: PlatformAppProps) {
             <button
               className={`refresh-btn${refreshing ? " refreshing" : ""}`}
               onClick={refresh}
-              title="刷新设备 (⌘R)"
+              aria-label="刷新设备 (⌘R)"
+              data-tooltip="刷新设备 (⌘R)"
             >
               <RefreshIcon size={11} />
               <span className="nav-label">刷新设备</span>

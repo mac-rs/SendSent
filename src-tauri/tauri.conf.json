@@ -18,7 +18,7 @@
         "height": 600,
         "minWidth": 480,
         "minHeight": 560,
-        "backgroundColor": "#f6f6f8",
+        "backgroundColor": "#0a0e27",
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "trafficLightPosition": { "x": 12, "y": 13 }
