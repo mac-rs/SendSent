@@ -37,7 +37,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 anyhow = "1"
 thiserror = "2"
 async-trait = "0.1"
-mdns-sd = "0.21"
+mdns-sd = "0.23.1"
 tracing = { version = "0.1", features = ["log"] }
 tracing-subscriber = "0.3"
 log = "0.4"
@@ -48,7 +48,7 @@ tokio-rustls = "0.26"
 rcgen = "0.14"
 rustls-pemfile = "2"
 rand = "0.10"
-qrcode = { version = "0.14", default-features = false, features = ["image"] }
+qrcode = { version = "0.15.0", default-features = false, features = ["image"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 base64 = "0.23"
 get_if_addrs = "0.5"
