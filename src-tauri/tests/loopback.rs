@@ -31,9 +31,11 @@ fn dummy_tls_config() -> TlsCfg {
 }
 
 async fn run_test_server(listener: TcpListener, our: Identity, events: mpsc::UnboundedSender<TransferEvent>, save_dir: PathBuf, tls_cfg: TlsCfg) {
+    sendsent_lib::transfer::sock::tune_listener(&listener);
     let mut channels: HashMap<Uuid, (mpsc::Sender<DataStream>, bool)> = HashMap::new();
     loop {
         let (mut stream, _) = match listener.accept().await { Ok(s) => s, Err(_) => break };
+        sendsent_lib::transfer::sock::tune_socket(&stream);
         let (ty, buf) = match read_control(&mut stream).await { Ok(x) => x, Err(_) => continue };
         match ty {
             MsgType::Hello => {
@@ -54,17 +56,20 @@ async fn run_test_server(listener: TcpListener, our: Identity, events: mpsc::Unb
             MsgType::DataOpen => {
                 let d: DataOpen = match postcard::from_bytes(&buf) { Ok(d) => d, Err(_) => continue };
                 if let Some((xtx, is_secure)) = channels.get(&d.session_id).cloned() {
-                    let ds = if is_secure {
-                        let acceptor = tokio_rustls::TlsAcceptor::from(tls_cfg.clone());
-                        let buf = sendsent_lib::transfer::TLS_STREAM_BUF;
-                        let s = acceptor
-                            .accept(tokio::io::BufStream::with_capacity(buf, buf, stream)).await
-                            .expect("data TLS accept");
-                        DataStream::Tls(Box::new(s))
-                    } else {
-                        DataStream::Plain(stream)
-                    };
-                    let _ = xtx.send(ds).await;
+                    let tls = tls_cfg.clone();
+                    tokio::spawn(async move {
+                        let ds = if is_secure {
+                            let acceptor = tokio_rustls::TlsAcceptor::from(tls);
+                            let buf = sendsent_lib::transfer::TLS_STREAM_BUF;
+                            let s = acceptor
+                                .accept(tokio::io::BufStream::with_capacity(buf, buf, stream)).await
+                                .expect("data TLS accept");
+                            DataStream::Tls(Box::new(s))
+                        } else {
+                            DataStream::Plain(stream)
+                        };
+                        let _ = xtx.send(ds).await;
+                    });
                 }
             }
             _ => {}
@@ -429,3 +434,165 @@ async fn v3_secure_transfer() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+
+/// cargo test --release --no-default-features --test loopback transfer_benchmark -- --ignored --nocapture
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+#[ignore = "local TCP and filesystem throughput benchmark"]
+async fn transfer_benchmark() {
+    use std::io::{Read, Write};
+    use std::time::{Duration, Instant};
+
+    let root = std::env::temp_dir().join(format!("ss-perf-{}", Uuid::new_v4()));
+    let src = root.join("src");
+    let save = root.join("save");
+    fs::create_dir_all(&src).unwrap();
+    let cfg = sendsent_lib::store::load_or_create_transfer_config(&root);
+    let tls = dummy_tls_config();
+    let block: Vec<u8> = (0..1024 * 1024).map(|i| (i % 251) as u8).collect();
+    let mut check = vec![0; block.len()];
+    for (label, count, size, secure, verify) in [
+        ("plain", 1, 128 * block.len(), false, false),
+        ("tls", 1, 128 * block.len(), true, false),
+        ("verify", 1, 128 * block.len(), false, true),
+        ("small", 1000, 4096, false, false),
+        ("small-verify", 1000, 4096, false, true),
+    ] {
+        let mut times = Vec::new();
+        for i in 0..count {
+            let mut f = fs::File::create(src.join(i.to_string())).unwrap();
+            for n in (0..size).step_by(block.len()) {
+                f.write_all(&block[..(size - n).min(block.len())]).unwrap();
+            }
+        }
+        for _ in 0..5 {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let server = tokio::spawn(run_test_server(listener, identity("recv"), tx.clone(), save.clone(), tls.clone()));
+            let start = Instant::now();
+            tokio::time::timeout(Duration::from_secs(60), async {
+                run_sender(Uuid::new_v4(), vec![addr], vec![src.to_string_lossy().into_owned()],
+                    identity("send"), "peer".into(), sendsent_lib::discovery::Platform::Macos,
+                    tx, cfg.clone(), secure, verify).await.unwrap();
+                let mut finished = 0;
+                while finished < 2 {
+                    if let TransferEvent::Finished { state, error, .. } = rx.recv().await.unwrap() {
+                        assert_eq!(state, FinishedState::Completed, "{error:?}");
+                        finished += 1;
+                    }
+                }
+            }).await.expect("transfer timed out");
+            times.push(start.elapsed());
+            server.abort();
+            for i in 0..count {
+                let mut f = fs::File::open(save.join("src").join(i.to_string())).unwrap();
+                assert_eq!(f.metadata().unwrap().len(), size as u64);
+                for n in (0..size).step_by(block.len()) {
+                    let len = (size - n).min(block.len());
+                    f.read_exact(&mut check[..len]).unwrap();
+                    assert_eq!(check[..len], block[..len]);
+                }
+            }
+            fs::remove_dir_all(&save).unwrap();
+        }
+        times.sort();
+        let secs = times[times.len() / 2].as_secs_f64();
+        eprintln!("{label}: {:.1} ms, {:.1} MiB/s, {times:.1?}", secs * 1000.0, (count * size) as f64 / 1048576.0 / secs);
+        fs::remove_dir_all(&src).unwrap();
+        fs::create_dir(&src).unwrap();
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn verified_tls_batches_merge_without_overwriting() {
+    let dir = std::env::temp_dir().join(format!("ss-merge-{}", Uuid::new_v4()));
+    let src = dir.join("src");
+    let save = dir.join("save");
+    fs::create_dir_all(src.join("empty")).unwrap();
+    fs::create_dir_all(src.join("a")).unwrap();
+    fs::create_dir_all(save.join("src")).unwrap();
+    fs::write(save.join("src/a_b"), b"old").unwrap();
+    fs::write(src.join("a/b"), b"nested").unwrap();
+    fs::write(src.join("a_b"), b"flat").unwrap();
+    let large = vec![42u8; 5 * 1024 * 1024 + 7];
+    fs::write(src.join("big"), &large).unwrap();
+    for i in 0..100 {
+        fs::write(src.join(i.to_string()), vec![i as u8; i * 161]).unwrap();
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let server = tokio::spawn(run_test_server(listener, identity("recv"), tx.clone(), save.clone(), dummy_tls_config()));
+    let mut cfg = sendsent_lib::store::TransferConfig::defaults();
+    cfg.conns = 3;
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        run_sender(Uuid::new_v4(), vec![addr], vec![src.to_string_lossy().into_owned()],
+            identity("send"), "peer".into(), sendsent_lib::discovery::Platform::Macos,
+            tx, cfg, true, true).await.unwrap();
+        let mut completed = 0;
+        while completed < 2 {
+            if let TransferEvent::Finished { state, error, .. } = rx.recv().await.unwrap() {
+                assert_eq!(state, FinishedState::Completed, "{error:?}");
+                completed += 1;
+            }
+        }
+    }).await.unwrap();
+    server.abort();
+    assert!(save.join("src/empty").is_dir());
+    assert_eq!(fs::read(save.join("src/a_b")).unwrap(), b"old");
+    assert_eq!(fs::read(save.join("src/a_b (1)")).unwrap(), b"flat");
+    assert_eq!(fs::read(save.join("src/a/b")).unwrap(), b"nested");
+    assert_eq!(fs::read(save.join("src/big")).unwrap(), large);
+    for i in 0..100 {
+        assert_eq!(fs::read(save.join("src").join(i.to_string())).unwrap(), vec![i as u8; i * 161]);
+    }
+    assert!(!save.join(".sendsent-tmp").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bad_digest_rejects_unpublished_directory() {
+    use tokio::io::AsyncWriteExt;
+
+    let dir = std::env::temp_dir().join(format!("ss-bad-hash-{}", Uuid::new_v4()));
+    let src = dir.join("src");
+    let save = dir.join("save");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("test"), b"ok").unwrap();
+    let session_id = Uuid::new_v4();
+    let (manifest, files) = sendsent_lib::transfer::sender::build_manifest(
+        session_id, &[src.to_string_lossy().into_owned()]).unwrap();
+    let file_id = *files.keys().next().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let server = tokio::spawn(run_test_server(listener, identity("recv"), tx, save.clone(), dummy_tls_config()));
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut ctrl = TcpStream::connect(addr).await.unwrap();
+        let hello = Hello { device_id: "send".into(), name: "send".into(), platform: Platform::Macos,
+            session_id, proto_ver: PROTO_VER, secure: false, verify: true };
+        write_control(&mut ctrl, MsgType::Hello, &postcard::to_stdvec(&hello).unwrap()).await.unwrap();
+        assert_eq!(read_control(&mut ctrl).await.unwrap().0, MsgType::HelloAck);
+        write_control(&mut ctrl, MsgType::Manifest, &postcard::to_stdvec(&manifest).unwrap()).await.unwrap();
+        assert_eq!(read_control(&mut ctrl).await.unwrap().0, MsgType::Accept);
+        let mut data = TcpStream::connect(addr).await.unwrap();
+        write_control(&mut data, MsgType::DataOpen, &postcard::to_stdvec(&DataOpen { session_id }).unwrap()).await.unwrap();
+        write_data(&mut data, file_id, 0, b"ok").await.unwrap();
+        data.shutdown().await.unwrap();
+        let verify = VerifyInfo { hashes: vec![(file_id, "incorrect".into())] };
+        write_control(&mut ctrl, MsgType::VerifyInfo, &postcard::to_stdvec(&verify).unwrap()).await.unwrap();
+        assert_eq!(read_control(&mut ctrl).await.unwrap().0, MsgType::Error);
+        loop {
+            if let TransferEvent::Finished { state, .. } = rx.recv().await.unwrap() {
+                assert_eq!(state, FinishedState::Failed);
+                break;
+            }
+        }
+    }).await.unwrap();
+    server.abort();
+    assert!(!save.join("src").exists());
+    assert!(!save.join(".sendsent-tmp").exists());
+    fs::remove_dir_all(dir).unwrap();
+}

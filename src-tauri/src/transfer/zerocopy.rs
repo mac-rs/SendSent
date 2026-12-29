@@ -19,73 +19,51 @@ pub fn supported() -> bool {
 /// 把 file 中 [offset, offset+len) 的字节推到 socket。
 /// macOS/BSD:sendfile(2); Linux:sendfile(2); 其它:pread 到缓冲 + write 回退。
 pub async fn send_payload(socket: &mut TcpStream, file: &File, offset: u64, len: usize) -> io::Result<()> {
-    if len == 0 { return Ok(()); }
-
-    #[cfg(target_os = "macos")]
-    { return sendfile_macos(socket, file, offset, len).await; }
-
-    #[cfg(target_os = "linux")]
-    { return sendfile_linux(socket, file, offset, len).await; }
-
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    { return fallback_send_payload(socket, file, offset, len).await; }
+    { fallback_send_payload(socket, file, offset, len).await }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::os::fd::AsRawFd;
+        let mut sent = 0;
+        while sent < len {
+            // 必须让 Tokio 看到 WouldBlock,清掉过期的可写标记。
+            // 单独等待 writable() 会一直立即返回,可能饿死同一 runtime 上的读端。
+            let result = socket.async_io(tokio::io::Interest::WRITABLE, || {
+                sendfile_once(socket.as_raw_fd(), file.as_raw_fd(), offset + sent as u64, len - sent)
+            }).await;
+            match result {
+                Ok(0) => return Err(io::Error::new(io::ErrorKind::WriteZero, "file short")),
+                Ok(n) => sent += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "macos")]
-async fn sendfile_macos(socket: &TcpStream, file: &File, offset: u64, len: usize) -> io::Result<()> {
-    use std::os::unix::io::AsRawFd;
-    let out_fd = socket.as_raw_fd();
-    let in_fd = file.as_raw_fd();
-    let mut off = offset as i64;
-    let mut remaining = len;
-    while remaining > 0 {
-        let mut to_send: libc::off_t = remaining as libc::off_t;
-        let rc = unsafe {
-            libc::sendfile(in_fd, out_fd, off, &mut to_send, std::ptr::null_mut(), 0)
-        };
-        // macOS 的 len 是 value-result:返回时它 = "已发送字节数",**出错(EAGAIN/EINTR)时也一样**。
-        // 之前只在成功路径累加进度;EAGAIN(非阻塞 socket 缓冲写满,大文件/慢接收端必现)时
-        // 直接 continue,于是从同一 offset 重发 → 线上出现重复字节且没有新帧头 → 对端帧解析
-        // 错位 → 断连 → 发送端 EPIPE(broken-pipe)。这里无论成功失败都先记账。
-        let progressed = to_send.clamp(0, remaining as libc::off_t) as usize;
-        off += progressed as i64;
-        remaining -= progressed;
-        if rc < 0 {
-            let e = io::Error::last_os_error();
-            if e.kind() == io::ErrorKind::WouldBlock {
-                socket.writable().await?;
-                continue;
-            }
+fn sendfile_once(out_fd: i32, in_fd: i32, off: u64, len: usize) -> io::Result<usize> {
+    let mut n = len as libc::off_t;
+    let rc = unsafe {
+        libc::sendfile(in_fd, out_fd, off as libc::off_t, &mut n, std::ptr::null_mut(), 0)
+    };
+    if rc < 0 {
+        let e = io::Error::last_os_error();
+        // EAGAIN/EINTR 也可能已发送部分数据。先交还进度,下次从新 offset 继续。
+        if n <= 0 || !matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) {
             return Err(e);
         }
-        if progressed == 0 {
-            return Err(io::Error::new(io::ErrorKind::WriteZero, "sendfile made no progress"));
-        }
     }
-    Ok(())
+    Ok(n as usize)
 }
 
 #[cfg(target_os = "linux")]
-async fn sendfile_linux(socket: &mut TcpStream, file: &File, offset: u64, len: usize) -> io::Result<()> {
-    use std::os::unix::io::AsRawFd;
-    let out_fd = socket.as_raw_fd();
-    let in_fd = file.as_raw_fd();
-    let mut off: libc::off_t = offset as libc::off_t;
-    let mut remaining = len;
-    while remaining > 0 {
-        let n = unsafe { libc::sendfile(out_fd, in_fd, &mut off, remaining) };
-        if n < 0 {
-            let e = io::Error::last_os_error();
-            if e.kind() == io::ErrorKind::WouldBlock {
-                socket.writable().await?;
-                continue;
-            }
-            return Err(e);
-        }
-        if n == 0 { return Err(io::Error::new(io::ErrorKind::WriteZero, "sendfile made no progress")); }
-        remaining -= n as usize;
-    }
-    Ok(())
+fn sendfile_once(out_fd: i32, in_fd: i32, off: u64, len: usize) -> io::Result<usize> {
+    let mut offset = off as libc::off_t;
+    let n = unsafe { libc::sendfile(out_fd, in_fd, &mut offset, len) };
+    if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
 }
 
 /// 通用回退:pread + write (TLS 模式下 sendfile 不可用时走此路径)。
@@ -162,14 +140,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(target_os = "macos")]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
     async fn sendfile_eagain_no_duplication() {
         use socket2::SockRef;
         let dir = std::env::temp_dir().join(format!("ss-zc-eagain-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("f.bin");
-        let payload: Vec<u8> = (0..512 * 1024u32).map(|i| (i % 251) as u8).collect();
+        let payload: Vec<u8> = (0..2 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
         std::fs::write(&path, &payload).unwrap();
         let file = std::fs::File::open(&path).unwrap();
 
@@ -187,7 +165,7 @@ mod tests {
             let _ = c.shutdown().await;
         });
 
-        // 读端稍后开始读(独立线程),让发送端先撞上 EAGAIN;整体加超时防挂。
+        // 读端稍后开始读(同一线程),让发送端先撞上 EAGAIN;整体加超时防挂。
         let receive = async {
             tokio::time::sleep(std::time::Duration::from_millis(80)).await;
             use tokio::io::AsyncReadExt;

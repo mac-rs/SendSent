@@ -12,7 +12,7 @@ pub async fn write_control<W: AsyncWriteExt + Unpin>(w: &mut W, ty: MsgType, pay
     let mut hdr = [0u8; 7];
     hdr[0] = MAGIC; hdr[1] = PROTO_VER; hdr[2] = ty as u8;
     hdr[3..7].copy_from_slice(&(payload.len() as u32).to_be_bytes());
-    w.write_all(&hdr).await?; w.write_all(payload).await?; Ok(())
+    write_frame(w, &hdr, payload).await
 }
 
 pub async fn read_control<R: AsyncReadExt + Unpin>(r: &mut R) -> io::Result<(MsgType, Vec<u8>)> {
@@ -28,23 +28,20 @@ pub async fn read_control<R: AsyncReadExt + Unpin>(r: &mut R) -> io::Result<(Msg
 }
 
 pub async fn write_data<W: AsyncWriteExt + Unpin>(w: &mut W, file_id: Uuid, offset: u64, data: &[u8]) -> io::Result<()> {
-    if data.len() as u32 > MAX_DATA_PAYLOAD {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "data payload too large"));
-    }
-    let mut hdr = [0u8; 29];
-    hdr[0] = DATA_TAG;
-    hdr[1..17].copy_from_slice(file_id.as_bytes());
-    hdr[17..25].copy_from_slice(&offset.to_be_bytes());
-    hdr[25..29].copy_from_slice(&(data.len() as u32).to_be_bytes());
-    // 用 writev 合并 29B 帧头与载荷:TCP 上避免额外的小包/syscall,TLS 上便于进入同一批 record;
+    let hdr = data_header(file_id, offset, data.len())?;
+    write_frame(w, &hdr, data).await
+}
+
+async fn write_frame<W: AsyncWriteExt + Unpin>(w: &mut W, hdr: &[u8], data: &[u8]) -> io::Result<()> {
+    // 用 writev 合并帧头与载荷:TCP 上避免额外的小包/syscall,TLS 上便于进入同一批 record;
     // 循环处理部分写。
-    let mut hdr_slice = &hdr[..];
+    let mut hdr_slice = hdr;
     let mut data_slice = data;
     while !hdr_slice.is_empty() || !data_slice.is_empty() {
         let bufs = [IoSlice::new(hdr_slice), IoSlice::new(data_slice)];
         let n = w.write_vectored(&bufs).await?;
         if n == 0 {
-            return Err(io::Error::new(io::ErrorKind::WriteZero, "data frame write made no progress"));
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "frame write made no progress"));
         }
         if n < hdr_slice.len() {
             hdr_slice = &hdr_slice[n..];
@@ -59,15 +56,19 @@ pub async fn write_data<W: AsyncWriteExt + Unpin>(w: &mut W, file_id: Uuid, offs
 
 /// 只写数据帧的 29 字节头(载荷随后由 zerocopy::send_payload 另发,实现零拷贝)。
 pub async fn write_data_header<W: AsyncWriteExt + Unpin>(w: &mut W, file_id: Uuid, offset: u64, len: u32) -> io::Result<()> {
-    if len > MAX_DATA_PAYLOAD {
+    w.write_all(&data_header(file_id, offset, len as usize)?).await
+}
+
+pub(crate) fn data_header(file_id: Uuid, offset: u64, len: usize) -> io::Result<[u8; 29]> {
+    if len > MAX_DATA_PAYLOAD as usize {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "data payload too large"));
     }
     let mut hdr = [0u8; 29];
     hdr[0] = DATA_TAG;
     hdr[1..17].copy_from_slice(file_id.as_bytes());
     hdr[17..25].copy_from_slice(&offset.to_be_bytes());
-    hdr[25..29].copy_from_slice(&len.to_be_bytes());
-    w.write_all(&hdr).await
+    hdr[25..29].copy_from_slice(&(len as u32).to_be_bytes());
+    Ok(hdr)
 }
 
 pub async fn read_data_header<R: AsyncReadExt + Unpin>(r: &mut R) -> io::Result<(Uuid, u64, usize)> {

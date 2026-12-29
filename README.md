@@ -4,7 +4,7 @@
 
 **同一张网,文件直达。**
 
-局域网点对点文件 / 文本互传:16 条连接并行打满网卡,可选 TLS+PIN 加密,无服务器、无账号、无遥测。
+局域网点对点文件 / 文本互传，支持多连接并行传输和可选 TLS+PIN 加密，无服务器、无账号、无遥测。
 
 [![CI](https://github.com/mac-rs/SendSent/actions/workflows/ci.yml/badge.svg)](https://github.com/mac-rs/SendSent/actions/workflows/ci.yml)
 [![Release](https://github.com/mac-rs/SendSent/actions/workflows/release.yml/badge.svg)](https://github.com/mac-rs/SendSent/actions/workflows/release.yml)
@@ -17,7 +17,7 @@
 
 ## 为什么是 SendSent
 
-- **快**:大文件按字节区间分片到 16 条 TCP 连接同时收发,配合零拷贝 `sendfile` 与 16 MiB Socket 缓冲,千兆网卡轻松打满。
+- **快**。大文件分片并行传输，小文件批量发送。引擎按数据量、文件数和加密模式选择连接数，默认上限为 16 条。macOS 和 Linux 的明文传输默认启用 `sendfile`，TLS 使用双缓冲。
 - **私密**:点对点直连,文件不经过任何服务器——这是架构保证,不是隐私政策承诺。需要更多确定性时,打开 TLS+PIN 加密,全链路加密且陌生设备无法接入。
 - **简单**:同一局域网自动发现,零配置。装好即用,没有"添加设备"这一步。
 - **可靠**:逐文件 SHA-256 校验、断线保留分片续传、完整传输历史。
@@ -51,7 +51,7 @@
 ┌────────┐   mDNS 自动发现 (_sendsent._tcp.local. : 52225)   ┌────────┐
 │ 设备 A │ ──────────────────────────────────────────────── │ 设备 B │
 └────────┘   1 条控制连接 + N 条数据连接(TLS 可选)          └────────┘
-             大文件区间分片并行 · 小文件轮询 · SHA-256 校验
+             大文件区间分片并行 · 小文件批量发送 · 可选 SHA-256 校验
 ```
 
 传输引擎是一个共享 Rust core,桌面 / iOS / Android 三端链接同一份代码,行为完全一致。设计文档与实现计划见 [`docs/superpowers/`](docs/superpowers/),产品介绍页见 [`website/`](website/index.html)。
@@ -96,8 +96,18 @@ open sendsent.xcodeproj
 ```bash
 cd src-tauri
 cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked          # 35 单测 + 5 个 loopback 端到端(真实 TCP 路径)
+cargo test --locked          # 单元测试和真实 TCP 回环测试
 ```
+
+### 传输性能基准
+
+在 `src-tauri/` 下运行以下命令。基准用真实 TCP 回环连接和临时文件，分别测量 128 MiB 单文件的明文、TLS、明文加校验，以及 1000 个 4 KiB 文件开启和关闭校验的耗时。
+
+```bash
+cargo test --release --locked --no-default-features --test loopback transfer_benchmark -- --ignored --nocapture
+```
+
+每组运行 5 次，报告中位数和各次耗时。计时覆盖握手、清单、传输、可选校验及双方完成通知。每次计时结束后还会逐字节核对文件。可设置 `SENDSENT_CONNS`、`SENDSENT_CHUNK_KB`、`SENDSENT_SPLIT_MB` 和 `SENDSENT_ZEROCOPY` 做对照。跨设备速度还取决于实际网络和两端存储。
 
 ## 项目结构
 

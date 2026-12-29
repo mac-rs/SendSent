@@ -7,7 +7,7 @@ use crate::transfer::manager::DataStream;
 use anyhow::Result;
 use std::collections::HashMap;
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,9 +29,25 @@ fn peer_platform(p: Platform) -> crate::discovery::Platform {
 }
 
 fn write_at(file: &File, buf: &[u8], offset: u64) -> std::io::Result<()> {
-    #[cfg(unix)] { use std::os::unix::fs::FileExt; file.write_at(buf, offset)?; }
-    #[cfg(windows)] { use std::os::windows::fs::FileExt; file.seek_write(buf, offset)?; }
-    Ok(())
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        file.write_all_at(buf, offset)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        let (mut rest, mut pos) = (buf, offset);
+        while !rest.is_empty() {
+            match file.seek_write(rest, pos) {
+                Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+                Ok(n) => { rest = &rest[n..]; pos += n as u64; }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
 }
 
 /// 大文件提前预分配磁盘块,减少传输中块分配/碎片化带来的抖动;失败静默忽略。
@@ -61,27 +77,48 @@ fn preallocate(file: &File, size: u64) {
     { let _ = (file, size); }
 }
 
+struct Part {
+    path: PathBuf,
+    size: u64,
+    received: AtomicU64,
+    file: std::sync::Mutex<Option<Arc<File>>>,
+}
+
+impl Part {
+    /// 首块到达时再建文件。整文件单帧直接写完关闭,无需预分配或常驻句柄。
+    fn write(&self, offset: u64, buf: &[u8]) -> std::io::Result<()> {
+        if offset == 0 && buf.len() as u64 == self.size {
+            use std::io::Write;
+            return File::create_new(&self.path)?.write_all(buf);
+        }
+        // 只在初始化和取得句柄时加锁,分片定位写仍可并行。
+        let file = {
+            let mut slot = self.file.lock().unwrap();
+            if slot.is_none() {
+                let file = File::create_new(&self.path)?;
+                preallocate(&file, self.size);
+                file.set_len(self.size)?;
+                *slot = Some(Arc::new(file));
+            }
+            slot.as_ref().unwrap().clone()
+        };
+        write_at(&file, buf, offset)
+    }
+}
+
 struct PendingWrite {
     handle: tokio::task::JoinHandle<(Vec<u8>, std::io::Result<()>)>,
-    file_id: Uuid,
+    part: Arc<Part>,
     len: usize,
     buf_idx: usize,
 }
 
-fn spawn_write(file: &Arc<File>, buf: Vec<u8>, offset: u64, len: usize)
-    -> tokio::task::JoinHandle<(Vec<u8>, std::io::Result<()>)>
-{
-    let file = file.clone();
-    tokio::task::spawn_blocking(move || {
-        let r = write_at(&file, &buf[..len], offset);
-        (buf, r)
-    })
-}
-
 struct DrainState {
-    parts: HashMap<Uuid, (FileMeta, Arc<File>, AtomicU64)>,
+    parts: HashMap<Uuid, Arc<Part>>,
     total_done: AtomicU64, total: u64, notify: Notify,
-    writer: Arc<AtomicWriter>, failed: AtomicBool,
+    writer: AtomicWriter,
+    staged_dir: Option<(PathBuf, PathBuf)>,
+    failed: AtomicBool,
     active_drains: AtomicUsize,
     /// 尚未收完的非空文件数;达到 0 即全量完成,避免每帧 O(文件数) 扫描。
     files_remaining: AtomicUsize,
@@ -95,15 +132,16 @@ async fn finish_write(p: PendingWrite, state: &DrainState, bufs: &mut [Vec<u8>; 
         .map_err(|e| std::io::Error::other(format!("write task failed: {e}")))?;
     bufs[p.buf_idx] = buf;
     res?;
-    if let Some((meta, _, recvd)) = state.parts.get(&p.file_id) {
-        let prev = recvd.fetch_add(p.len as u64, Ordering::Relaxed);
-        if prev == 0 && p.len > 0 { state.files_started.fetch_add(1, Ordering::Relaxed); }
-        state.total_done.fetch_add(p.len as u64, Ordering::Relaxed);
-        // 完成判定:某个文件首次收满时递减剩余计数,整体为 O(1)。
-        if prev < meta.size && prev + p.len as u64 >= meta.size {
-            state.files_remaining.fetch_sub(1, Ordering::AcqRel);
+    let prev = p.part.received.fetch_add(p.len as u64, Ordering::Relaxed);
+    if prev == 0 { state.files_started.fetch_add(1, Ordering::Relaxed); }
+    state.total_done.fetch_add(p.len as u64, Ordering::Relaxed);
+    if prev + p.len as u64 == p.part.size {
+        // 小清单保留分片句柄到提交后,避免 macOS 在校验/改名前同步等待 close。
+        // 大清单及时释放已完成文件,单帧文件始终直接关闭。
+        if state.parts.len() > 16 { p.part.file.lock().unwrap().take(); }
+        if state.files_remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+            state.notify.notify_one();
         }
-        if all_files_complete(state) { state.notify.notify_one(); }
     }
     Ok(())
 }
@@ -138,12 +176,12 @@ pub async fn run_receiver(
         control_tls = Some(s);
     }
 
-    macro_rules! read_ctrl { () => { if let Some(ref mut s) = control_tls { read_control(s).await? } else { read_control(control_plain.as_mut().unwrap()).await? } } }
+    macro_rules! read_ctrl { () => { if let Some(ref mut s) = control_tls { read_control(s).await } else { read_control(control_plain.as_mut().unwrap()).await } } }
     macro_rules! write_ctrl { ($t:expr,$p:expr) => { if let Some(ref mut s) = control_tls { write_control(s, $t, $p).await? } else { write_control(control_plain.as_mut().unwrap(), $t, $p).await? } } }
 
     if is_secure {
         // PIN: read sender's pin, echo back (test-mode auto-accept; production adds user-input via Decision)
-        let (pty, pbuf) = read_ctrl!();
+        let (pty, pbuf) = read_ctrl!()?;
         if pty != MsgType::PinCode {
             write_ctrl!(MsgType::Error, &postcard::to_stdvec(&ErrorMsg { code: ErrorCode::ProtocolError, message: "expected PinCode".into() })?);
             let _ = events.send(TransferEvent::Finished { session_id, state: FinishedState::Failed,
@@ -160,7 +198,7 @@ pub async fn run_receiver(
         write_ctrl!(MsgType::PinCode, &postcard::to_stdvec(&sender_pin)?);
     }
 
-    let (ty, buf) = read_ctrl!();
+    let (ty, buf) = read_ctrl!()?;
     if ty != MsgType::Manifest {
         write_ctrl!(MsgType::Error, &postcard::to_stdvec(&ErrorMsg { code: ErrorCode::ProtocolError, message: "expected manifest".into() })?);
         let _ = events.send(TransferEvent::Finished { session_id, state: FinishedState::Failed,
@@ -201,7 +239,7 @@ pub async fn run_receiver(
         let _ = events.send(TransferEvent::Finished { session_id, state: FinishedState::Rejected, error: None });
         let _ = events.send(TransferEvent::Recorded(crate::history::make_record(
             crate::history::Direction::Recv, &session_id.to_string(), &hello.name, peer_plat,
-            hist_files.clone(), manifest.total_size, 0, crate::history::HistoryStatus::Rejected,
+            hist_files, manifest.total_size, 0, crate::history::HistoryStatus::Rejected,
             started_at_ms, Some(decision.save_dir.to_string_lossy().into_owned()), None,
         )));
         return Ok(());
@@ -210,6 +248,7 @@ pub async fn run_receiver(
 
     tracing::info!("receiver: awaiting data connections");
 
+    let manifest = Arc::new(manifest);
     let state_res: Result<DrainState> = {
         let manifest = manifest.clone();
         let save_dir = decision.save_dir.clone();
@@ -225,7 +264,7 @@ pub async fn run_receiver(
                 error: Some(ErrorPayload { code: ErrorCode::WriteFailed, message: e.to_string() }) });
             let _ = events.send(TransferEvent::Recorded(crate::history::make_record(
                 crate::history::Direction::Recv, &session_id.to_string(), &hello.name, peer_plat,
-                hist_files.clone(), manifest.total_size, 0, crate::history::HistoryStatus::Failed,
+                hist_files, manifest.total_size, 0, crate::history::HistoryStatus::Failed,
                 started_at_ms, Some(decision.save_dir.to_string_lossy().into_owned()), Some(e.to_string()),
             )));
             return Ok(());
@@ -285,137 +324,158 @@ pub async fn run_receiver(
     }
     prog.abort();
 
-    let complete = !state.failed.load(Ordering::Relaxed) && all_files_complete(&state);
     let done = state.total_done.load(Ordering::Relaxed);
+    let complete = !state.failed.load(Ordering::Relaxed) && all_files_complete(&state) && done == state.total;
     tracing::info!("drain ended: done={done} total={} complete={complete} active={}", state.total, state.active_drains.load(Ordering::Relaxed));
 
-    let outcome = if state.failed.load(Ordering::Relaxed) { false } else { complete };
-    if outcome {
-        let mut all_ok = true;
-        let finalize_ok = {
-            let writer = state.writer.clone();
-            let rels: Vec<String> = manifest.files.iter()
-                .filter(|f| f.kind == FileKind::File)
-                .map(|f| f.rel_path.clone())
-                .collect();
-            tokio::task::spawn_blocking(move || finalize_all(&writer, &rels)).await.unwrap_or(false)
-        };
-        if !finalize_ok { all_ok = false; }
-        if hello.verify && all_ok {
-            let (vty, vbuf) = read_ctrl!();
-            if vty == MsgType::VerifyInfo {
-                if let Ok(info) = postcard::from_bytes::<VerifyInfo>(&vbuf) {
-                    // 各文件哈希并行在阻塞线程池中计算,不占用 tokio worker。
-                    let mut tasks = Vec::with_capacity(info.hashes.len());
-                    for (fid, expected) in &info.hashes {
-                        let Some(fmeta) = manifest.files.iter().find(|f| f.id == *fid) else { continue; };
-                        let fpath = decision.save_dir.join(&fmeta.rel_path);
-                        let expected = expected.clone();
-                        let name = fmeta.name.clone();
-                        tasks.push(tokio::task::spawn_blocking(move || -> bool {
-                            match crate::transfer::hash_file(&fpath) {
-                                Ok(actual) if actual == expected => true,
-                                Ok(_) => { tracing::warn!("hash mismatch for {name}"); false }
-                                Err(e) => { tracing::warn!("hash failed for {name}: {e}"); false }
-                            }
-                        }));
-                    }
-                    for t in tasks { if !matches!(t.await, Ok(true)) { all_ok = false; } }
-                } else { all_ok = false; }
-            } else { all_ok = false; }
+    // 两端并行校验。这里读的是实际落盘的临时文件,不会误读同名旧文件。
+    let verified = if complete && hello.verify {
+        let paths = state.parts.iter().map(|(&id, part)| (id, part.path.clone())).collect();
+        let actual = super::hash_files(paths).await;
+        match (actual, read_ctrl!()) {
+            (Ok(hashes), Ok((MsgType::VerifyInfo, payload))) => {
+                postcard::from_bytes::<VerifyInfo>(&payload).is_ok_and(|info| hashes_match(hashes, info))
+            }
+            _ => false,
         }
-        state.writer.cleanup();
-        write_ctrl!(MsgType::Complete, &postcard::to_stdvec(&Complete)?);
-        let _ = events.send(TransferEvent::Finished { session_id, state: if all_ok { FinishedState::Completed } else { FinishedState::Failed },
-            error: if all_ok { None } else { Some(ErrorPayload { code: ErrorCode::WriteFailed, message: "finalize failed".into() }) } });
-        let _ = events.send(TransferEvent::Recorded(crate::history::make_record(
-            crate::history::Direction::Recv, &session_id.to_string(), &hello.name, peer_plat,
-            hist_files.clone(), manifest.total_size, done,
-            if all_ok { crate::history::HistoryStatus::Completed } else { crate::history::HistoryStatus::Failed },
-            started_at_ms, Some(decision.save_dir.to_string_lossy().into_owned()),
-            if all_ok { None } else { Some("finalize failed".into()) },
-        )));
-    } else {
-        write_ctrl!(MsgType::Error, &postcard::to_stdvec(&ErrorMsg { code: ErrorCode::ConnectionLost, message: "incomplete".into() })?);
-        let _ = events.send(TransferEvent::Finished { session_id, state: FinishedState::Failed,
-            error: Some(ErrorPayload { code: ErrorCode::ConnectionLost, message: "transfer incomplete".into() }) });
-        let _ = events.send(TransferEvent::Recorded(crate::history::make_record(
-            crate::history::Direction::Recv, &session_id.to_string(), &hello.name, peer_plat,
-            hist_files.clone(), manifest.total_size, done, crate::history::HistoryStatus::Failed,
-            started_at_ms, Some(decision.save_dir.to_string_lossy().into_owned()),
-            Some("transfer incomplete".into()),
-        )));
+    } else { complete };
+    let finalize_state = state.clone();
+    let all_ok = tokio::task::spawn_blocking(move || {
+        let ok = verified && finalize_all(&finalize_state, &manifest);
+        // 断线时保留未收完的分片,与原有行为一致。
+        if complete { finalize_state.writer.cleanup(); }
+        ok
+    }).await.unwrap_or(false);
+
+    let error = if !complete {
+        Some(ErrorPayload { code: ErrorCode::ConnectionLost, message: "transfer incomplete".into() })
+    } else if !all_ok {
+        let message = if verified { "finalize failed" } else { "verification failed" };
+        Some(ErrorPayload { code: ErrorCode::WriteFailed, message: message.into() })
+    } else { None };
+    // 控制连接提前断开也要发送本地终态,让会话管理器能释放资源。
+    let result = async {
+        if let Some(e) = &error {
+            write_ctrl!(MsgType::Error, &postcard::to_stdvec(&ErrorMsg {
+                code: e.code, message: e.message.clone(),
+            })?);
+        } else {
+            write_ctrl!(MsgType::Complete, &postcard::to_stdvec(&Complete)?);
+        }
+        Ok(())
+    }.await;
+    let message = error.as_ref().map(|e| e.message.clone());
+    let _ = events.send(TransferEvent::Finished {
+        session_id, state: if all_ok { FinishedState::Completed } else { FinishedState::Failed }, error,
+    });
+    let _ = events.send(TransferEvent::Recorded(crate::history::make_record(
+        crate::history::Direction::Recv, &session_id.to_string(), &hello.name, peer_plat,
+        hist_files, state.total, done,
+        if all_ok { crate::history::HistoryStatus::Completed } else { crate::history::HistoryStatus::Failed },
+        started_at_ms, Some(decision.save_dir.to_string_lossy().into_owned()), message,
+    )));
+    result
+}
+
+fn hashes_match(actual: Vec<(Uuid, String)>, expected: VerifyInfo) -> bool {
+    if actual.len() != expected.hashes.len() { return false; }
+    let mut hashes: HashMap<_, _> = actual.into_iter().collect();
+    expected.hashes.into_iter().all(|(id, hash)| hashes.remove(&id) == Some(hash))
+}
+
+fn finalize_all(state: &DrainState, manifest: &Manifest) -> bool {
+    if let Some((src, dest)) = &state.staged_dir {
+        if !dest.exists() && std::fs::rename(src, dest).is_ok() {
+            return true;
+        }
+        // 传输期间目标目录被创建,仍按原有规则合并目录、处理同名文件。
+        for f in &manifest.files {
+            if f.kind == FileKind::Dir
+                && std::fs::create_dir_all(dest.parent().unwrap().join(&f.rel_path)).is_err()
+            {
+                return false;
+            }
+        }
     }
-    Ok(())
-}
-
-type PartEntry = (Uuid, (FileMeta, Arc<File>, AtomicU64));
-type PartBatch = Result<Vec<PartEntry>>;
-
-fn create_part_file(writer: &AtomicWriter, f: &FileMeta) -> Result<PartEntry> {
-    let pp = writer.part_path(&f.rel_path);
-    if let Some(p) = pp.parent() { std::fs::create_dir_all(p)?; }
-    let fl = std::fs::File::create(&pp)?;
-    preallocate(&fl, f.size);
-    fl.set_len(f.size)?;
-    Ok((f.id, (f.clone(), Arc::new(fl), AtomicU64::new(0))))
-}
-
-fn finalize_all(writer: &AtomicWriter, rels: &[String]) -> bool {
-    if rels.len() < 32 {
+    let files: Vec<_> = manifest.files.iter().filter(|f| f.kind == FileKind::File).collect();
+    let finalize = |slice: &[&FileMeta]| {
         let mut ok = true;
-        for rel in rels { if writer.finalize(rel).is_err() { ok = false; } }
-        return ok;
+        for f in slice {
+            let src = &state.parts[&f.id].path;
+            if let Err(e) = state.writer.finalize_from(src, &f.rel_path) {
+                tracing::error!("finalize failed: {e}");
+                ok = false;
+            }
+        }
+        ok
+    };
+    // 同一批存在重名目标时串行挑选后缀,避免并行任务选到同一路径。
+    let mut names = std::collections::HashSet::new();
+    if files.len() < 32 || files.iter().any(|f| !names.insert(f.rel_path.to_lowercase())) {
+        return finalize(&files);
     }
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 4).min(rels.len());
-    let chunk = rels.len().div_ceil(threads);
+    let threads = std::thread::available_parallelism().map_or(4, usize::from).min(4);
     std::thread::scope(|scope| {
-        let handles: Vec<_> = rels.chunks(chunk).map(|slice| {
-            scope.spawn(move || {
-                let mut ok = true;
-                for rel in slice { if writer.finalize(rel).is_err() { ok = false; } }
-                ok
-            })
-        }).collect();
+        let handles: Vec<_> = files.chunks(files.len().div_ceil(threads))
+            .map(|slice| scope.spawn(move || finalize(slice))).collect();
         handles.into_iter().all(|h| h.join().unwrap_or(false))
     })
 }
 
-fn build_drain_state(manifest: &Manifest, save_dir: &std::path::Path, session_id: Uuid) -> Result<DrainState> {
-    let writer = Arc::new(AtomicWriter::new(save_dir, &session_id.to_string())?);
+/// 只对全新的单根目录使用整目录提交。相对路径在创建临时树前逐段检查。
+fn new_directory<'a>(manifest: &'a Manifest, save_dir: &Path) -> Result<Option<&'a str>> {
+    let Some(root) = manifest.files.first() else { return Ok(None); };
+    let mut single = root.kind == FileKind::Dir && !root.rel_path.contains('/')
+        && !root.rel_path.eq_ignore_ascii_case(".sendsent-tmp");
+    let mut seen = std::collections::HashSet::new();
     for f in &manifest.files {
-        if f.kind == FileKind::Dir { let _ = std::fs::create_dir_all(save_dir.join(&f.rel_path)); }
-    }
-    let file_metas: Vec<&FileMeta> = manifest.files.iter().filter(|f| f.kind == FileKind::File).collect();
-    let mut parts = HashMap::with_capacity(file_metas.len());
-    // 大量小文件时并行创建 .part 文件(APFS 实测 ~1.7x);少量文件保持串行避免线程开销。
-    if file_metas.len() >= 32 {
-        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 4);
-        let chunk = file_metas.len().div_ceil(threads);
-        let results: Vec<PartBatch> = std::thread::scope(|scope| {
-            let handles: Vec<_> = file_metas.chunks(chunk).map(|slice| {
-                let writer = &writer;
-                scope.spawn(move || -> PartBatch {
-                    let mut out = Vec::with_capacity(slice.len());
-                    for f in slice { out.push(create_part_file(writer, f)?); }
-                    Ok(out)
-                })
-            }).collect();
-            handles.into_iter()
-                .map(|h| h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("create part worker panicked"))))
-                .collect()
-        });
-        for chunk_res in results {
-            for (id, item) in chunk_res? { parts.insert(id, item); }
+        for name in f.rel_path.split('/') {
+            let mut components = Path::new(name).components();
+            anyhow::ensure!(matches!(components.next(), Some(std::path::Component::Normal(n)) if n == name)
+                && components.next().is_none(), "invalid relative path");
         }
-    } else {
-        for f in file_metas {
-            let (id, item) = create_part_file(&writer, f)?;
-            parts.insert(id, item);
+        if single {
+            single = Path::new(&f.rel_path).starts_with(&root.rel_path)
+                && seen.insert(f.rel_path.to_lowercase());
         }
     }
-    let files_remaining = parts.values().filter(|(m, _, _)| m.size > 0).count();
-    Ok(DrainState { parts, total_done: AtomicU64::new(0), total: manifest.total_size, notify: Notify::new(), writer, failed: AtomicBool::new(false), active_drains: AtomicUsize::new(0), files_remaining: AtomicUsize::new(files_remaining), files_started: AtomicUsize::new(0) })
+    Ok((single && !save_dir.join(&root.rel_path).exists()).then_some(&root.rel_path))
+}
+
+fn build_drain_state(manifest: &Manifest, save_dir: &Path, session_id: Uuid) -> Result<DrainState> {
+    let root = new_directory(manifest, save_dir)?;
+    let writer = AtomicWriter::new(save_dir, &session_id.to_string())?;
+    let staged_dir = root.map(|name| (writer.part_path("tree"), save_dir.join(name)));
+    if let Some((src, _)) = &staged_dir { std::fs::create_dir(src)?; }
+    let mut parts = HashMap::with_capacity(manifest.files.len());
+    let mut files_remaining = 0;
+    for f in &manifest.files {
+        let path = if let (Some(name), Some((src, _))) = (root, &staged_dir) {
+            src.join(Path::new(&f.rel_path).strip_prefix(name)?)
+        } else if f.kind == FileKind::Dir {
+            save_dir.join(&f.rel_path)
+        } else {
+            // 合并到已有目录时按 ID 暂存,避免 a/b 和 a_b 路径冲突。
+            writer.part_path(&f.id.to_string())
+        };
+        if f.kind == FileKind::Dir {
+            std::fs::create_dir_all(path)?;
+            continue;
+        }
+        if f.size == 0 {
+            File::create_new(&path)?;
+        } else {
+            files_remaining += 1;
+        }
+        let part = Part { path, size: f.size, received: AtomicU64::new(0), file: Default::default() };
+        anyhow::ensure!(parts.insert(f.id, Arc::new(part)).is_none(), "duplicate file id");
+    }
+    Ok(DrainState {
+        parts, total_done: AtomicU64::new(0), total: manifest.total_size,
+        notify: Notify::new(), writer, staged_dir, failed: AtomicBool::new(false),
+        active_drains: AtomicUsize::new(0), files_remaining: AtomicUsize::new(files_remaining),
+        files_started: AtomicUsize::new(0),
+    })
 }
 
 async fn drain_stream(data: DataStream, state: &DrainState) {
@@ -442,12 +502,18 @@ async fn drain_inner<R: AsyncReadExt + Unpin>(mut reader: R, state: &DrainState)
         let (file_id, offset, len) = match read_data_header(&mut reader).await {
             Ok(v) => v, Err(_) => break,
         };
+        let Some(part) = state.parts.get(&file_id) else {
+            state.failed.store(true, Ordering::Relaxed);
+            break;
+        };
+        if len == 0 || offset > part.size || len as u64 > part.size - offset {
+            state.failed.store(true, Ordering::Relaxed);
+            break;
+        }
         if bufs[free_idx].len() < len {
             bufs[free_idx] = vec![0u8; len];
         }
         if reader.read_exact(&mut bufs[free_idx][..len]).await.is_err() { break; }
-        let Some((_, file, _)) = state.parts.get(&file_id) else { continue; };
-        let file = file.clone();
         // 写满双缓冲前先回收上一个写任务(同时补记进度/完成计数)。
         if let Some(p) = pending.take()
             && let Err(e) = finish_write(p, state, &mut bufs).await
@@ -458,7 +524,12 @@ async fn drain_inner<R: AsyncReadExt + Unpin>(mut reader: R, state: &DrainState)
             return reader;
         }
         let buf = std::mem::take(&mut bufs[free_idx]);
-        pending = Some(PendingWrite { handle: spawn_write(&file, buf, offset, len), file_id, len, buf_idx: free_idx });
+        let target = part.clone();
+        let handle = tokio::task::spawn_blocking(move || {
+            let result = target.write(offset, &buf[..len]);
+            (buf, result)
+        });
+        pending = Some(PendingWrite { handle, part: part.clone(), len, buf_idx: free_idx });
         free_idx ^= 1;
     }
     if let Some(p) = pending.take()
@@ -473,4 +544,44 @@ async fn drain_inner<R: AsyncReadExt + Unpin>(mut reader: R, state: &DrainState)
 
 fn all_files_complete(state: &DrainState) -> bool {
     state.files_remaining.load(Ordering::Acquire) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verification_requires_each_file_exactly_once() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let actual = vec![(a, "a".into()), (b, "b".into())];
+        assert!(!hashes_match(actual.clone(), VerifyInfo { hashes: vec![] }));
+        assert!(!hashes_match(actual.clone(), VerifyInfo { hashes: vec![(a, "a".into()), (a, "a".into())] }));
+        assert!(hashes_match(actual, VerifyInfo { hashes: vec![(b, "b".into()), (a, "a".into())] }));
+    }
+
+    #[test]
+    fn staged_tree_merges_if_destination_appears_during_transfer() {
+        let sid = Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("ss-staged-{sid}"));
+        let src = root.join("src");
+        let save = root.join("save");
+        std::fs::create_dir_all(src.join("empty")).unwrap();
+        std::fs::write(src.join("a"), b"new").unwrap();
+        let (mut manifest, files) = super::super::sender::build_manifest(
+            sid, &[src.to_string_lossy().into_owned()]).unwrap();
+        let state = build_drain_state(&manifest, &save, sid).unwrap();
+        assert!(!save.join("src").exists());
+        state.parts[files.keys().next().unwrap()].write(0, b"new").unwrap();
+        std::fs::create_dir(save.join("src")).unwrap();
+        std::fs::write(save.join("src/a"), b"old").unwrap();
+        assert!(finalize_all(&state, &manifest));
+        state.writer.cleanup();
+        assert_eq!(std::fs::read(save.join("src/a")).unwrap(), b"old");
+        assert_eq!(std::fs::read(save.join("src/a (1)")).unwrap(), b"new");
+        assert!(save.join("src/empty").is_dir());
+        manifest.files[1].rel_path = "src/../outside".into();
+        assert!(new_directory(&manifest, &save).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

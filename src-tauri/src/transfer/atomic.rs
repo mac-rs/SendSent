@@ -11,11 +11,13 @@ impl AtomicWriter {
     }
     pub fn part_path(&self, rel: &str) -> PathBuf { self.tmp_dir.join(rel_to_tmp_name(rel)) }
     pub fn finalize(&self, rel: &str) -> Result<PathBuf> {
-        let src = self.part_path(rel);
+        self.finalize_from(&self.part_path(rel), rel)
+    }
+    pub(super) fn finalize_from(&self, src: &Path, rel: &str) -> Result<PathBuf> {
         let (dir, file) = split_rel(&self.root, rel);
         std::fs::create_dir_all(&dir)?;
         let dest = unique_path(&dir, &file);
-        std::fs::rename(&src, &dest)?;
+        std::fs::rename(src, &dest)?;
         Ok(dest)
     }
     pub fn cleanup(&self) {

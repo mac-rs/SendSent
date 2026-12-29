@@ -86,7 +86,7 @@ async fn run_sender_inner(
             let _ = events.send(TransferEvent::Finished { session_id, state: FinishedState::Rejected, error: None });
             let _ = events.send(TransferEvent::Recorded(crate::history::make_record(
                 crate::history::Direction::Send, &session_id.to_string(), &peer_name, peer_platform,
-                hist_files.clone(), manifest.total_size, 0, crate::history::HistoryStatus::Rejected,
+                hist_files, manifest.total_size, 0, crate::history::HistoryStatus::Rejected,
                 started_at_ms, None, None,
             )));
             return Ok(());
@@ -103,7 +103,7 @@ async fn run_sender_inner(
             let _ = events.send(TransferEvent::Finished { session_id, state: FinishedState::Rejected, error: None });
             let _ = events.send(TransferEvent::Recorded(crate::history::make_record(
                 crate::history::Direction::Send, &session_id.to_string(), &peer_name, peer_platform,
-                hist_files.clone(), manifest.total_size, 0, crate::history::HistoryStatus::Rejected,
+                hist_files, manifest.total_size, 0, crate::history::HistoryStatus::Rejected,
                 started_at_ms, None, None,
             )));
             return Ok(());
@@ -112,7 +112,11 @@ async fn run_sender_inner(
     }
 
     // 数据连接
-    let segments = Arc::new(plan_segments(&manifest, &file_map, config.conns as usize, config.split_threshold));
+    let config = config.sanitized();
+    // 连接数为上限。TLS 每条流都需独立握手,小会话按工作量收缩；
+    // 大量小文件仍可分散在多条连接上并行读写磁盘。
+    let conns = connection_budget(config.conns, manifest.total_size, files_total, is_secure);
+    let segments = Arc::new(plan_segments(&manifest, &file_map, conns, config.split_threshold));
     let chunk = config.chunk_size as usize;
     // worker 缓冲按本会话最大 segment 裁剪:小文件/小 chunk 场景不必每连接预分配 2×1 MiB。
     let worker_buf = (segments.iter().map(|s| s.len).max().unwrap_or(0).min(chunk as u64) as usize)
@@ -145,10 +149,10 @@ async fn run_sender_inner(
     // 动态工作队列:各连接按需领取 segment,避免静态分配下的尾延迟/负载不均。
     // 每个 worker 先固定领一个首段(round-robin),防止握手快的连接抢光所有段、
     // 留下只连不传的空闲连接(空连接在 TLS 下会等不到对端 close_notify)。
-    let workers = (config.conns as usize).min(segments.len());
+    let workers = conns.min(segments.len());
     let next_idx = Arc::new(AtomicUsize::new(workers));
-    let mut handles = Vec::new();
-    let zc = config.zerocopy;
+    let mut handles = tokio::task::JoinSet::new();
+    let zc = !is_secure && super::zerocopy::supported() && super::zerocopy::enabled(config.zerocopy);
     for worker_idx in 0..workers {
         let addrs = peer_addrs.clone();
         let done = total_done.clone();
@@ -156,29 +160,21 @@ async fn run_sender_inner(
         let segs = segments.clone();
         let next = next_idx.clone();
         let tls_cfg = client_cfg.clone();
-        let handle: tokio::task::JoinHandle<()> = tokio::spawn(async move {
-            // 不自动重试:重试会重发整个 segment,receiver 会重复累加进度导致完成判定错乱。
-            // 失败即止——局域网稳定,单连接失败概率低;失败由用户决定是否重发整个文件。
-            if let Err(e) = send_worker(&addrs, &segs, &next, worker_idx, worker_buf, &done, sid, tls_cfg, zc).await {
-                tracing::error!("data worker failed: {e}");
-            }
+        handles.spawn(async move {
+            send_worker(&addrs, &segs, &next, worker_idx, worker_buf, &done, sid, tls_cfg, zc).await
         });
-        handles.push(handle);
     }
-    for h in handles { let _ = h.await; }
+    while let Some(worker) = handles.join_next().await {
+        // 不重传已经部分写入的分片,任一连接失败就停止其余连接和进度任务。
+        if let Err(e) = worker.map_err(anyhow::Error::from).and_then(|r| r) {
+            sm_task.abort();
+            return Err(e);
+        }
+    }
     sm_task.abort();
 
     if verify {
-        // 各文件哈希并行在阻塞线程池中计算,不占用 tokio worker。
-        let mut tasks = Vec::with_capacity(file_map.len());
-        for (id, path) in &file_map {
-            let (id, path) = (*id, path.clone());
-            tasks.push(tokio::task::spawn_blocking(move || -> Result<(Uuid, String)> {
-                Ok((id, crate::transfer::hash_file(&path)?))
-            }));
-        }
-        let mut hashes: Vec<(Uuid, String)> = Vec::with_capacity(tasks.len());
-        for t in tasks { hashes.push(t.await??); }
+        let hashes = super::hash_files(file_map.into_iter().collect()).await?;
         let payload = postcard::to_stdvec(&VerifyInfo { hashes })?;
         if let Some(ref mut s) = control_tls {
             write_control(s, MsgType::VerifyInfo, &payload).await?;
@@ -191,26 +187,35 @@ async fn run_sender_inner(
     let _ = events.send(TransferEvent::Progress { session_id, state: SessionState::Finalizing,
         bytes_done: done, bytes_total: manifest.total_size, files_done: files_total, files_total, speed_bps: 0 });
 
-    let final_state = if let Some(ref mut s) = control_tls {
-        let (ty, _) = read_control(s).await?;
-        if ty == MsgType::Complete { FinishedState::Completed } else { FinishedState::Failed }
+    let (ty, payload) = if let Some(ref mut s) = control_tls {
+        read_control(s).await?
     } else {
-        let (ty, _) = read_control(control.as_mut().unwrap()).await?;
-        if ty == MsgType::Complete { FinishedState::Completed } else { FinishedState::Failed }
+        read_control(control.as_mut().unwrap()).await?
     };
+    let final_state = if ty == MsgType::Complete { FinishedState::Completed } else { FinishedState::Failed };
+    let error = (ty != MsgType::Complete).then(|| {
+        if ty == MsgType::Error && let Ok(msg) = postcard::from_bytes::<ErrorMsg>(&payload) {
+            return ErrorPayload { code: msg.code, message: msg.message };
+        }
+        ErrorPayload { code: ErrorCode::Internal, message: "no complete".into() }
+    });
     let _ = events.send(TransferEvent::Recorded(crate::history::make_record(
         crate::history::Direction::Send, &session_id.to_string(), &peer_name, peer_platform,
-        hist_files.clone(), manifest.total_size, done,
+        hist_files, manifest.total_size, done,
         if final_state == FinishedState::Completed { crate::history::HistoryStatus::Completed } else { crate::history::HistoryStatus::Failed },
         started_at_ms, None,
-        if final_state == FinishedState::Failed { Some("no complete".into()) } else { None },
+        error.as_ref().map(|e| e.message.clone()),
     )));
-    let _ = events.send(TransferEvent::Finished { session_id, state: final_state,
-        error: if final_state == FinishedState::Failed { Some(ErrorPayload { code: ErrorCode::Internal, message: "no complete".into() }) } else { None } });
+    let _ = events.send(TransferEvent::Finished { session_id, state: final_state, error });
     Ok(())
 }
 
-struct Segment { file_id: Uuid, path: PathBuf, offset: u64, len: u64 }
+fn connection_budget(limit: u32, bytes: u64, files: u64, secure: bool) -> usize {
+    let bytes_per_stream = if secure { 16 * 1024 * 1024 } else { 256 * 1024 };
+    bytes.div_ceil(bytes_per_stream).max(files.div_ceil(32)).clamp(1, u64::from(limit)) as usize
+}
+
+struct Segment { file_id: Uuid, path: Arc<PathBuf>, offset: u64, len: u64 }
 
 /// 把清单展开成工作单元:
 /// - 达到分割阈值的文件拆成约 `conns * 4` 段(每段不小于 256 KiB),既保证单文件多连接,
@@ -230,7 +235,7 @@ fn plan_segments(manifest: &Manifest, file_map: &HashMap<Uuid, PathBuf>, conns: 
     let mut segments: Vec<Segment> = Vec::new();
     for f in &manifest.files {
         if f.kind != FileKind::File || f.size == 0 { continue; }
-        let path = match file_map.get(&f.id) { Some(p) => p.clone(), None => continue };
+        let path = match file_map.get(&f.id) { Some(p) => Arc::new(p.clone()), None => continue };
         if f.size >= effective_split && conns > 1 {
             let max_parts = (f.size / MIN_UNIT).max(1);
             let by_size = f.size.div_ceil(MAX_UNIT);
@@ -250,13 +255,6 @@ fn plan_segments(manifest: &Manifest, file_map: &HashMap<Uuid, PathBuf>, conns: 
     segments
 }
 
-async fn open_source_async(path: PathBuf) -> Result<Arc<std::fs::File>> {
-    let file = tokio::task::spawn_blocking(move || crate::misc::open_source(&path))
-        .await
-        .map_err(|e| anyhow!("open task failed: {e}"))??;
-    Ok(Arc::new(file))
-}
-
 /// 在阻塞线程池中定位读一块,缓冲随任务带回,避免重新分配。
 fn spawn_read(file: &Arc<std::fs::File>, off: u64, mut buf: Vec<u8>, n: usize)
     -> tokio::task::JoinHandle<(Vec<u8>, std::io::Result<usize>)>
@@ -269,7 +267,7 @@ fn spawn_read(file: &Arc<std::fs::File>, off: u64, mut buf: Vec<u8>, n: usize)
 }
 
 /// 打开源文件并读入第一块(一次阻塞池往返完成 open + 首块 read)。
-async fn open_and_read_first(path: PathBuf, off: u64, len: usize, mut buf: Vec<u8>)
+async fn open_and_read_first(path: Arc<PathBuf>, off: u64, len: usize, mut buf: Vec<u8>)
     -> Result<(Vec<u8>, Arc<std::fs::File>, usize)>
 {
     let (buf, res) = tokio::task::spawn_blocking(move || {
@@ -327,30 +325,69 @@ async fn send_segment_buffered<W: AsyncWriteExt + Unpin>(
     Ok(())
 }
 
-async fn send_segment(data: &mut TcpStream, seg: &Segment, bufs: &mut [Vec<u8>; 2], done: &AtomicU64, zerocopy: bool) -> Result<()> {
-    // 可选零拷贝路径(sendfile);由配置 / SENDSENT_ZEROCOPY 决定。
-    // 仅 sendfile 可用的平台启用,其余平台走双缓冲路径(更快且不阻塞 runtime)。
-    if crate::transfer::zerocopy::enabled(zerocopy) && crate::transfer::zerocopy::supported() {
-        let file = open_source_async(seg.path.clone()).await?;
-        use crate::proto::frame::write_data_header;
-        let mut off = seg.offset;
-        let end = seg.offset + seg.len;
-        let chunk = bufs[0].len();
-        while off < end {
-            let n = chunk.min((end - off) as usize) as u32;
-            write_data_header(data, seg.file_id, off, n).await?;
-            data.flush().await?; // 确保 29 字节帧头先于 sendfile 到达对端
-            crate::transfer::zerocopy::send_payload(data, &file, off, n as usize).await?;
-            off += n as u64;
-            done.fetch_add(n as u64, Ordering::Relaxed);
-        }
-        return Ok(());
+/// 每条连接只缓存最近的源文件。连续领取同一大文件的分片时避免反复 open。
+async fn send_segment_zerocopy(
+    data: &mut TcpStream, seg: &Segment, chunk: usize, done: &AtomicU64,
+    cached: &mut Option<(Uuid, std::fs::File)>,
+) -> Result<()> {
+    if cached.as_ref().is_none_or(|(id, _)| *id != seg.file_id) {
+        let path = seg.path.clone();
+        let file = tokio::task::spawn_blocking(move || crate::misc::open_source(&path)).await??;
+        *cached = Some((seg.file_id, file));
     }
-    send_segment_buffered(data, seg, bufs, done).await
+    let file = &cached.as_ref().unwrap().1;
+    let end = seg.offset + seg.len;
+    let mut off = seg.offset;
+    while off < end {
+        let n = (end - off).min(chunk as u64) as usize;
+        crate::proto::frame::write_data_header(data, seg.file_id, off, n as u32).await?;
+        super::zerocopy::send_payload(data, file, off, n).await?;
+        off += n as u64;
+        done.fetch_add(n as u64, Ordering::Relaxed);
+    }
+    Ok(())
 }
 
-async fn send_segment_secure<W: AsyncWriteExt + Unpin>(data: &mut W, seg: &Segment, bufs: &mut [Vec<u8>; 2], done: &AtomicU64) -> Result<()> {
-    send_segment_buffered(data, seg, bufs, done).await
+const SMALL_FILE: u64 = 16 * 1024;
+
+/// 队列按长度降序,进入小文件区后剩余分片都能放入单帧。
+/// 跨文件合并阻塞池调度和网络写,每个文件仍保留独立的标准帧头。
+async fn send_small_files<W: AsyncWriteExt + Unpin>(
+    data: &mut W, segments: &Arc<Vec<Segment>>, next: &AtomicUsize,
+    mut first: usize, done: &AtomicU64,
+) -> Result<()> {
+    const BATCH: usize = 16;
+    let mut buf = Vec::new();
+    while first < segments.len() {
+        let start = next.fetch_add(BATCH - 1, Ordering::Relaxed);
+        let end = (start + BATCH - 1).min(segments.len());
+        let segs = segments.clone();
+        let (bytes, payload) = tokio::task::spawn_blocking(move || -> Result<_> {
+            buf.clear();
+            let mut payload = 0;
+            for idx in std::iter::once(first).chain(start..end) {
+                let seg = &segs[idx];
+                let len = seg.len as usize;
+                buf.extend_from_slice(&crate::proto::frame::data_header(seg.file_id, seg.offset, len)?);
+                let base = buf.len();
+                buf.resize(base + len, 0);
+                let file = crate::misc::open_source(&seg.path)?;
+                let mut read = 0;
+                while read < len {
+                    let n = crate::misc::read_at(&file, &mut buf[base + read..], seg.offset + read as u64)?;
+                    if n == 0 { return Err(anyhow!("file short at {}", seg.offset + read as u64)); }
+                    read += n;
+                }
+                payload += seg.len;
+            }
+            Ok((buf, payload))
+        }).await??;
+        buf = bytes;
+        data.write_all(&buf).await?;
+        done.fetch_add(payload, Ordering::Relaxed);
+        first = next.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(())
 }
 
 async fn connect_any(addrs: &[SocketAddr]) -> Result<TcpStream> {
@@ -373,24 +410,32 @@ async fn send_worker(
         tracing::warn!("send_worker {sid}: DataOpen write failed: {e}");
         return Err(e.into());
     }
-    // 每条连接只分配一次双缓冲,跨所有 segment 复用(小文件不再各自分配 1 MiB)。
-    let mut bufs = [vec![0u8; chunk], vec![0u8; chunk]];
-    let mut first = Some(first_seg);
-    let next_index = |first: &mut Option<usize>| first.take().unwrap_or_else(|| next.fetch_add(1, Ordering::Relaxed));
+    // sendfile 不需要用户态双缓冲,纯小文件队列也只需批量写缓冲。
+    let mut bufs = if zerocopy || segments[first_seg].len <= SMALL_FILE {
+        [Vec::new(), Vec::new()]
+    } else {
+        [vec![0; chunk], vec![0; chunk]]
+    };
+    let mut idx = first_seg;
     if let Some(client_cfg) = tls_cfg {
         let buf = crate::transfer::TLS_STREAM_BUF;
         let buffered = tokio::io::BufStream::with_capacity(buf, buf, data);
         let mut tls = tokio_rustls::TlsConnector::from(client_cfg)
             .connect("sendsent".try_into().unwrap(), buffered).await
             .map_err(|e| anyhow!("data TLS: {e}"))?;
-        while let Some(seg) = segments.get(next_index(&mut first)) {
-            send_segment_secure(&mut tls, seg, &mut bufs, done).await?;
+        while let Some(seg) = segments.get(idx) {
+            if seg.len <= SMALL_FILE {
+                send_small_files(&mut tls, segments, next, idx, done).await?;
+                break;
+            }
+            send_segment_buffered(&mut tls, seg, &mut bufs, done).await?;
+            idx = next.fetch_add(1, Ordering::Relaxed);
         }
         // 关键:TLS 1.3 服务端握手后会发 NewSessionTicket 等记录。发送端若从不读取
         // 对端数据就直接关闭 socket,内核会发 RST,接收端会丢弃已缓冲的应用数据
         // (表现为收到 0 字节)。这里先发 close_notify,再把对端记录读到 EOF,
         // 让连接优雅关闭(发 FIN 而非 RST)。加超时兜底,避免异常对端导致永久等待。
-        let _ = tls.shutdown().await;
+        tls.shutdown().await?;
         let mut sink = [0u8; 4096];
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
@@ -400,8 +445,18 @@ async fn send_worker(
             }
         }
     } else {
-        while let Some(seg) = segments.get(next_index(&mut first)) {
-            send_segment(&mut data, seg, &mut bufs, done, zerocopy).await?;
+        let mut cached = None;
+        while let Some(seg) = segments.get(idx) {
+            if seg.len <= SMALL_FILE {
+                send_small_files(&mut data, segments, next, idx, done).await?;
+                break;
+            }
+            if zerocopy {
+                send_segment_zerocopy(&mut data, seg, chunk, done, &mut cached).await?;
+            } else {
+                send_segment_buffered(&mut data, seg, &mut bufs, done).await?;
+            }
+            idx = next.fetch_add(1, Ordering::Relaxed);
         }
         let _ = data.shutdown().await;
     }
@@ -516,6 +571,16 @@ mod tests {
         let total_size = files.iter().map(|f| f.size).sum();
         let total_count = files.len() as u64;
         (Manifest { session_id: Uuid::new_v4(), files, total_size, total_count }, map)
+    }
+
+    #[test]
+    fn connection_budget_limits_handshakes_and_respects_configuration() {
+        assert_eq!(connection_budget(16, 0, 0, true), 1);
+        assert_eq!(connection_budget(16, 4096, 10, false), 1);
+        assert_eq!(connection_budget(16, 128 << 20, 1, true), 8);
+        assert_eq!(connection_budget(16, 128 << 20, 1, false), 16);
+        assert_eq!(connection_budget(4, 4096, 1000, true), 4);
+        assert_eq!(connection_budget(1, 1 << 30, 1, false), 1);
     }
 
     #[test]
