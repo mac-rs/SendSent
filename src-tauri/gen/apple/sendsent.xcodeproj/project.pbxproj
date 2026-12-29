@@ -21,7 +21,6 @@
 		7C3635FCD63A606676BC0DC3 /* libapp.a in Frameworks */ = {isa = PBXBuildFile; fileRef = CA0E559FEFE091A08C4A1992 /* libapp.a */; };
 		9DFA41D3D219485B9D108EE4 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F9384FBD819D60A6DE91EAC1 /* PrivacyInfo.xcprivacy */; };
 		A0522C263BE7E9F61E1696C5 /* ReceivingSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EFDDBFA9C0A3DBB6600C009 /* ReceivingSheet.swift */; };
-		A1EBA88933EE3F61133C2449 /* assets in Resources */ = {isa = PBXBuildFile; fileRef = D7BF76FB360CC259A1176633 /* assets */; };
 		A9C4DF11DC241666C4BD2852 /* FFI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C215B2AB0925B68F48F37B6 /* FFI.swift */; };
 		B850043CB0259363EE37F4C4 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5188CFD7026B239F233E49C /* DesignSystem.swift */; };
 		C8E22A448C59D43A1DF964FF /* AddDeviceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D90D35901929BB6BF065C39D /* AddDeviceView.swift */; };
@@ -66,6 +65,7 @@
 		873307874EB32A52E3F17C52 /* tls.rs */ = {isa = PBXFileReference; path = tls.rs; sourceTree = "<group>"; };
 		9101F19239550C40C1A19A60 /* android_native.rs */ = {isa = PBXFileReference; path = android_native.rs; sourceTree = "<group>"; };
 		924016E152A4DA0BE0CB2CA1 /* SendSentApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendSentApp.swift; sourceTree = "<group>"; };
+		9883DF9F339F86B713E6BB5E /* verify.rs */ = {isa = PBXFileReference; path = verify.rs; sourceTree = "<group>"; };
 		9C215B2AB0925B68F48F37B6 /* FFI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FFI.swift; sourceTree = "<group>"; };
 		A2E07440CCD630B040403E6C /* history.rs */ = {isa = PBXFileReference; path = history.rs; sourceTree = "<group>"; };
 		AE185840CB01CF575A210FCB /* content_plugin.rs */ = {isa = PBXFileReference; path = content_plugin.rs; sourceTree = "<group>"; };
@@ -79,7 +79,6 @@
 		D3ACBB9B2AFF155E983AA74C /* frame.rs */ = {isa = PBXFileReference; path = frame.rs; sourceTree = "<group>"; };
 		D4B2853F5F50226745AC0279 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
 		D6A2760527F6C0671C2FD570 /* events.rs */ = {isa = PBXFileReference; path = events.rs; sourceTree = "<group>"; };
-		D7BF76FB360CC259A1176633 /* assets */ = {isa = PBXFileReference; lastKnownFileType = folder; path = assets; sourceTree = SOURCE_ROOT; };
 		D90D35901929BB6BF065C39D /* AddDeviceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddDeviceView.swift; sourceTree = "<group>"; };
 		DA6174F7B78939CDE9F5D32A /* mdns.rs */ = {isa = PBXFileReference; path = mdns.rs; sourceTree = "<group>"; };
 		DB0C2F71FCC1D5F53EE1598F /* ScanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanView.swift; sourceTree = "<group>"; };
@@ -144,6 +143,7 @@
 				E9676AE7832822080820C040 /* sender.rs */,
 				412B1DABBFF788BC85FB390E /* sock.rs */,
 				873307874EB32A52E3F17C52 /* tls.rs */,
+				9883DF9F339F86B713E6BB5E /* verify.rs */,
 				FDC4836F74665EB37EEB28A8 /* zerocopy.rs */,
 			);
 			path = transfer;
@@ -204,7 +204,6 @@
 		B45975E4CEB593495EDBF91C = {
 			isa = PBXGroup;
 			children = (
-				D7BF76FB360CC259A1176633 /* assets */,
 				2FD4A5C0BFA233A09BAB150E /* Assets.xcassets */,
 				83187192FCD408755B9ACD4E /* LaunchScreen.storyboard */,
 				F9384FBD819D60A6DE91EAC1 /* PrivacyInfo.xcprivacy */,
@@ -282,7 +281,7 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastUpgradeCheck = 1430;
+				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					BFCAB85D43560EDB277A484A = {
 						DevelopmentTeam = F8JZTX6J52;
@@ -317,7 +316,6 @@
 				D557DC6EF6FF1BCC20D07D0D /* Assets.xcassets in Resources */,
 				6D09CD92509535C224878B1A /* LaunchScreen.storyboard in Resources */,
 				9DFA41D3D219485B9D108EE4 /* PrivacyInfo.xcprivacy in Resources */,
-				A1EBA88933EE3F61133C2449 /* assets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

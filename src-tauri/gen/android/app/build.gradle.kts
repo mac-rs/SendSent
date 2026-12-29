@@ -74,10 +74,20 @@ android {
 }
 
 // 构建 Rust cdylib(arm64),产物落进 jniLibs。
+// 环境变量缺失时依次回退 local.properties 的 sdk.dir(便于 Android Studio 直接运行)。
+val sdkLocalProps = Properties().apply {
+    val propFile = rootProject.file("local.properties")
+    if (propFile.exists()) propFile.inputStream().use { load(it) }
+}
+val resolvedAndroidHome = System.getenv("ANDROID_HOME")
+    ?: System.getenv("ANDROID_SDK_ROOT")
+    ?: sdkLocalProps.getProperty("sdk.dir")
+    ?: ""
+val resolvedNdkHome = System.getenv("NDK_HOME") ?: System.getenv("ANDROID_NDK_HOME") ?: ""
 val cargoBuild = tasks.register<Exec>("cargoBuild") {
     workingDir = file("../../..") // gen/android/app -> src-tauri
-    environment("ANDROID_HOME", System.getenv("ANDROID_HOME") ?: "")
-    environment("NDK_HOME", System.getenv("NDK_HOME") ?: "")
+    environment("ANDROID_HOME", resolvedAndroidHome)
+    environment("NDK_HOME", resolvedNdkHome)
     commandLine("bash", "build-android.sh", "aarch64-linux-android", "arm64-v8a")
 }
 tasks.named("preBuild") { dependsOn(cargoBuild) }

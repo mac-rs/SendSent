@@ -6,14 +6,26 @@ set -euo pipefail
 TARGET="${1:-aarch64-linux-android}"
 ABI="${2:-arm64-v8a}"
 
-: "${ANDROID_HOME:?ANDROID_HOME must be set}"
+if [[ -z "${ANDROID_HOME:-}" ]]; then
+  LOCAL_PROPS="$(cd "$(dirname "$0")" && pwd)/gen/android/local.properties"
+  if [[ -f "$LOCAL_PROPS" ]]; then
+    ANDROID_HOME="$(grep -E '^sdk\.dir=' "$LOCAL_PROPS" | head -1 | cut -d= -f2-)"
+  fi
+fi
+: "${ANDROID_HOME:?ANDROID_HOME must be set (or create gen/android/local.properties with sdk.dir=...)}"
 if [[ -z "${NDK_HOME:-}" ]]; then
   NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)"
 fi
 : "${NDK_HOME:?NDK_HOME not found under \$ANDROID_HOME/ndk}"
 
 case "$(uname -s)" in
-  Darwin) HOST_TAG=darwin-x86_64 ;;
+  Darwin)
+    if [[ -d "$NDK_HOME/toolchains/llvm/prebuilt/darwin-arm64" ]]; then
+      HOST_TAG=darwin-arm64
+    else
+      HOST_TAG=darwin-x86_64
+    fi
+    ;;
   Linux)  HOST_TAG=linux-x86_64 ;;
   *) echo "unsupported host" >&2; exit 1 ;;
 esac
