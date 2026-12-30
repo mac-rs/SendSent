@@ -4,9 +4,8 @@ import QuickLook
 struct TransfersView: View {
     let startSend: () -> Void
     @EnvironmentObject var core: Core
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var query = ""
-    @State private var searching = false
-    @FocusState private var searchFocused: Bool
     @State private var detail: HistoryRecord?
     @State private var clearAll = false
     @State private var dir: DirFilter = .all
@@ -42,7 +41,8 @@ struct TransfersView: View {
         }
     }
 
-    private var subtitle: String {
+    private func subtitle(_ filtered: [HistoryRecord], _ active: [TransferProgress]) -> String {
+        if !active.isEmpty { return "\(active.count) 个任务进行中" }
         if filtered.isEmpty {
             return isFiltering ? "没有符合条件的记录" : "还没有传输记录"
         }
@@ -52,77 +52,85 @@ struct TransfersView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: DS.Spacing.lg) {
-                header
-
-                if searching {
-                    HStack {
-                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                        TextField("搜索文件或设备", text: $query)
-                            .focused($searchFocused).autocorrectionDisabled()
-                            .onAppear { searchFocused = true }
-                        Button("取消") { query = ""; searching = false }
+        NavigationStack {
+            transferList
+                .navigationTitle("传输")
+                .searchable(text: $query,
+                            placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索文件或设备")
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) { Button("完成", action: startSend) }
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        filterMenu
                     }
-                    .padding(12).ssCard()
                 }
+        }
+    }
+
+    private var transferList: some View {
+        let active = self.active
+        let filtered = self.filtered
+        return List {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(subtitle(filtered, active)).font(.subheadline).foregroundStyle(.secondary)
                 Picker("传输方向", selection: $dir) {
                     ForEach(DirFilter.allCases) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 if status != .all { filterChip }
+            }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
 
-                if !active.isEmpty {
-                    VStack(spacing: DS.Spacing.sm) {
-                        ForEach(active) { ActiveCard(p: $0) }
+            if !active.isEmpty {
+                Section {
+                    ForEach(active) { task in
+                        ActiveCard(p: task)
+                            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                     }
                 }
+            }
 
-                if filtered.isEmpty && active.isEmpty {
-                    EmptyStateView(
-                        icon: isFiltering ? "line.3.horizontal.decrease.circle" : "arrow.left.arrow.right",
-                        title: isFiltering ? "没有符合条件的记录" : "还没有传输",
-                        subtitle: isFiltering ? "换个筛选条件试试" : "去「附近」选择设备并发送文件"
-                    )
+            if filtered.isEmpty && active.isEmpty {
+                ContentUnavailableView {
+                    Label(isFiltering ? "没有符合条件的记录" : "还没有传输",
+                          systemImage: isFiltering ? "magnifyingglass" : "arrow.left.arrow.right")
+                } actions: {
                     Button(isFiltering ? "重置筛选" : "选择设备发送文件") {
                         if isFiltering { dir = .all; status = .all; query = "" }
                         else { startSend() }
                     }
                     .buttonStyle(.borderedProminent)
-                    .frame(maxWidth: .infinity)
                 }
+                .listRowBackground(Color.clear)
+            }
 
-                ForEach(groups, id: \.0) { group in
-                    VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-                        HStack {
-                            Text(group.0).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-                            Spacer()
-                            Text("\(group.1.count) 项").font(Type.caption()).foregroundStyle(.tertiary)
+            ForEach(groups(filtered), id: \.0) { group in
+                Section {
+                    ForEach(group.1) { record in
+                        Button { detail = record } label: {
+                            HistoryRow(record: record).contentShape(Rectangle())
                         }
-                        VStack(spacing: 0) {
-                            ForEach(Array(group.1.enumerated()), id: \.element.id) { idx, r in
-                                Button { searchFocused = false; detail = r } label: {
-                                    HistoryRow(record: r).contentShape(Rectangle())
-                                }
-                                    .buttonStyle(.plain)
-                                    .contextMenu {
-                                        Button(role: .destructive) { core.deleteHistory(r.session_id) } label: {
-                                            Label("删除记录", systemImage: "trash")
-                                        }
-                                    }
-                                if idx < group.1.count - 1 {
-                                    Divider().overlay(Color.ssHairline).padding(.leading, 62)
-                                }
-                            }
-                        }
-                        .ssCard()
+                        .buttonStyle(.plain)
+                        .listRowInsets(EdgeInsets())
+                        .swipeActions(allowsFullSwipe: false) { deleteButton(record) }
+                        .contextMenu { deleteButton(record) }
+                    }
+                } header: {
+                    HStack {
+                        Text(group.0)
+                        Spacer()
+                        Text("\(group.1.count) 项")
                     }
                 }
             }
-            .padding(.horizontal, DS.Spacing.md)
-            .padding(.top, DS.Spacing.sm)
-            .padding(.bottom, DS.Spacing.xl)
         }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .animation(reduceMotion ? nil : DS.Anim.quick, value: status)
+        .animation(reduceMotion ? nil : DS.Anim.quick, value: dir)
         .alert("清空全部传输记录？", isPresented: $clearAll) {
             Button("取消", role: .cancel) {}
             Button("清空", role: .destructive) { core.clearHistory() }
@@ -135,42 +143,24 @@ struct TransfersView: View {
         .scrollDismissesKeyboard(.interactively)
         .background(AmbientBackground())
         .scrollIndicators(.hidden)
-        .toolbar(.hidden, for: .navigationBar)
     }
 
-    private var header: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("传输").font(Type.display())
-                Text(subtitle).font(Type.footnote()).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button(action: startSend) {
-                Image(systemName: "paperplane").frame(width: 40, height: 40)
-                    .background(Circle().fill(Color.ssField))
-            }
-            .accessibilityLabel("选择设备发送文件")
-            Button { searching.toggle(); query = "" } label: {
-                Image(systemName: "magnifyingglass").frame(width: 40, height: 40)
-                    .background(Circle().fill(Color.ssField))
-            }
-            .accessibilityLabel("搜索传输记录")
-            Menu {
-                Picker("状态", selection: $status) {
-                    ForEach(StatusFilter.allCases) { Text($0.label).tag($0) }
-                }
-                Divider()
-                Button("清空全部记录", systemImage: "trash", role: .destructive) { clearAll = true }
-            } label: {
-                Image(systemName: "line.3.horizontal.decrease.circle")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(isFiltering ? Color.indigo : Color.primary)
-                    .frame(width: 40, height: 40)
-                    .background(Circle().fill(isFiltering ? Color.indigo.opacity(0.14) : Color.ssField))
-                    .overlay(Circle().strokeBorder(isFiltering ? Color.indigo.opacity(0.30) : Color.ssCardBorder, lineWidth: 0.5))
-            }
+    private func deleteButton(_ record: HistoryRecord) -> some View {
+        Button("删除记录", systemImage: "trash", role: .destructive) {
+            core.deleteHistory(record.session_id)
         }
-        .padding(.top, DS.Spacing.sm)
+    }
+
+    private var filterMenu: some View {
+        Menu {
+            Picker("状态", selection: $status) {
+                ForEach(StatusFilter.allCases) { Text($0.label).tag($0) }
+            }
+            Divider()
+            Button("清空全部记录", systemImage: "trash", role: .destructive) { clearAll = true }
+        } label: {
+            Label("筛选", systemImage: status == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+        }
     }
 
     private var filterChip: some View {
@@ -193,8 +183,9 @@ struct TransfersView: View {
 
     // MARK: 分天
 
-    private var groups: [(String, [HistoryRecord])] {
+    private func groups(_ filtered: [HistoryRecord]) -> [(String, [HistoryRecord])] {
         let cal = Calendar.current
+        let formatter = Date.FormatStyle().month(.defaultDigits).day()
         var order: [String] = []
         var map: [String: [HistoryRecord]] = [:]
         for r in filtered {
@@ -202,7 +193,7 @@ struct TransfersView: View {
             let key: String
             if cal.isDateInToday(d) { key = "今天" }
             else if cal.isDateInYesterday(d) { key = "昨天" }
-            else { let f = DateFormatter(); f.dateFormat = "M月d日"; key = f.string(from: d) }
+            else { key = d.formatted(formatter) }
             if map[key] == nil { order.append(key) }
             map[key, default: []].append(r)
         }
@@ -243,69 +234,81 @@ private enum StatusFilter: String, CaseIterable, Identifiable {
 private struct ActiveCard: View {
     let p: TransferProgress
     @State private var expanded = false
-    var body: some View {
-        VStack(spacing: DS.Spacing.md) {
-            HStack(spacing: DS.Spacing.md) {
-                Group {
-                    if p.waiting {
-                        ProgressView().tint(.white).scaleEffect(1.3)
-                    } else {
-                        ZStack {
-                            Circle().stroke(Color.white.opacity(0.15), lineWidth: 3)
-                            Circle()
-                                .trim(from: 0, to: p.fraction)
-                                .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                                .rotationEffect(.degrees(-90))
-                                .animation(.linear(duration: 0.2), value: p.fraction)
-                            Text("\(Int(p.fraction * 100))%").font(.caption.bold())
-                        }
-                    }
-                }
-                .frame(width: 54, height: 54)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
 
-                VStack(alignment: .leading, spacing: 5) {
-                    Label(p.title, systemImage: p.receiving ? "arrow.down.left" : "arrow.up.right")
-                        .font(Type.titleSmall())
-                    Text(p.peerName).font(Type.callout()).lineLimit(1)
-                    if p.state == "awaiting_accept" {
-                        Text("\(p.files_total) 个文件 · \(prettySize(p.bytes_total))")
-                            .font(Type.caption())
-                    } else if !p.waiting {
-                        let speed = p.speed_bps > 0 ? " · \(prettySize(p.speed_bps))/s" : ""
-                        Text("\(prettySize(p.bytes_done)) / \(prettySize(p.bytes_total))\(speed)")
-                            .font(Type.caption()).monospacedDigit()
+    private var accent: Color {
+        if p.receiving {
+            return scheme == .dark ? .mint : Color(red: 0, green: 0.41, blue: 0.34)
+        }
+        return scheme == .dark ? Color(red: 0.69, green: 0.66, blue: 1) : .indigo
+    }
+
+    private var summary: String {
+        if p.state == "connecting" { return "正在建立连接" }
+        if p.waiting { return "\(p.files_total) 个文件 · \(prettySize(p.bytes_total))" }
+        return "\(prettySize(p.bytes_done)) / \(prettySize(p.bytes_total))"
+    }
+
+    private var details: some View {
+        VStack(spacing: 12) {
+            Divider()
+            HStack {
+                if p.state == "connecting" { Text("正在准备文件") }
+                else if p.waiting { Text("对方接受后开始发送") }
+                else { Text("文件进度  \(p.files_done) / \(p.files_total)") }
+                Spacer()
+                if !p.waiting && p.speed_bps > 0 && p.bytes_total > p.bytes_done {
+                    let seconds = (p.bytes_total - p.bytes_done) / p.speed_bps
+                    Text(seconds >= 60 ? "约剩 \(seconds / 60) 分钟" : "约剩 \(max(1, seconds)) 秒")
+                }
+            }
+            .font(Type.footnote()).monospacedDigit()
+        }
+    }
+
+    var body: some View {
+        Button { expanded.toggle() } label: {
+            VStack(spacing: 12) {
+                HStack(spacing: 12) {
+                    Image(systemName: p.receiving ? "arrow.down" : "arrow.up")
+                        .font(.title3.bold()).foregroundStyle(accent)
+                        .frame(width: 44, height: 44)
+                        .background(accent.opacity(0.15), in: Circle())
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(p.title).font(Type.footnote()).foregroundStyle(accent)
+                        Text(p.peerName).font(Type.titleSmall()).lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    if p.waiting { ProgressView().tint(accent) }
+                    else {
+                        Text("\(Int(p.fraction * 100))%")
+                            .font(.title2.bold()).monospacedDigit().foregroundStyle(accent)
                     }
                 }
-                Spacer(minLength: 0)
-            }
-            if !p.waiting { ProgressView(value: p.fraction).tint(.white) }
-            if expanded {
+                if !p.waiting {
+                    ProgressView(value: p.fraction).tint(accent)
+                        .animation(reduceMotion ? nil : .linear(duration: 0.14), value: p.fraction)
+                }
                 HStack {
-                    Text(p.receiving ? "接收" : "发送")
-                    Text(p.state == "connecting" ? "正在准备文件" : "共 \(p.files_total) 个文件")
-                    Spacer()
-                    if p.speed_bps > 0 && p.bytes_total > p.bytes_done {
-                        let seconds = (p.bytes_total - p.bytes_done) / p.speed_bps
-                        Text(seconds >= 60 ? "约剩 \(seconds / 60) 分钟" : "约剩 \(max(1, seconds)) 秒")
-                    }
-                }.font(.footnote)
+                    Text(summary).foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    Text(p.speed_bps > 0 ? "\(prettySize(p.speed_bps))/s" : "任务详情")
+                    Image(systemName: "chevron.down")
+                        .rotationEffect(.degrees(expanded ? 180 : 0))
+                }
+                .font(Type.footnote()).monospacedDigit()
+                if expanded { details.transition(.opacity) }
             }
-            Button { withAnimation { expanded.toggle() } } label: {
-                Label(expanded ? "收起" : "任务详情", systemImage: expanded ? "chevron.up" : "chevron.down")
-                    .font(.footnote.bold()).frame(maxWidth: .infinity, minHeight: 30)
-            }.buttonStyle(.plain)
+            .padding(DS.Spacing.md)
+            .background(LinearGradient(colors: [accent.opacity(0.15), .clear],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+            .ssCard(DS.Radius.xl)
+            .contentShape(Rectangle())
         }
-        .foregroundStyle(.white)
-        .padding(DS.Spacing.md)
-        .background(
-            RoundedRectangle(cornerRadius: DS.Radius.xl, style: .continuous)
-                .fill(LinearGradient(colors: [Color.indigo.opacity(0.9), Color.indigo.opacity(0.65)],
-                                     startPoint: .top, endPoint: .bottom))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: DS.Radius.xl, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
-        )
+        .buttonStyle(.plain)
+        .accessibilityValue(expanded ? "已展开" : "已收起")
+        .animation(reduceMotion ? nil : DS.Anim.snappy, value: expanded)
     }
 }
 
@@ -346,9 +349,14 @@ private struct HistoryRow: View {
             Spacer(minLength: DS.Spacing.xs)
 
             VStack(alignment: .trailing, spacing: 4) {
-                Image(systemName: statusIcon(record.status))
-                    .font(.system(size: 15)).foregroundStyle(statusColor(record.status))
-                    .accessibilityLabel(record.resultLabel)
+                if record.status == "completed" {
+                    Image(systemName: statusIcon(record.status))
+                        .font(.system(size: 15)).foregroundStyle(statusColor(record.status))
+                        .accessibilityLabel(record.resultLabel)
+                } else {
+                    Text(record.resultLabel).font(Type.caption())
+                        .foregroundStyle(record.status == "failed" ? Color.red : Color.secondary)
+                }
                 Text(formatRelative(record.ended_at_ms)).font(Type.caption()).foregroundStyle(.tertiary)
             }
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)

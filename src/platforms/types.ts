@@ -46,9 +46,10 @@ export interface PlatformAppProps {
   sidebarCollapsed: boolean;
   setSidebarCollapsed: (b: boolean) => void;
   // 操作
+  registerSend: (sessionId: string, peer: Peer, files: string[]) => void;
   clearHistory: () => void;
   clearRequest: () => void;
-  respond: (sessionId: string, accept: boolean) => void;
+  respond: (sessionId: string, accept: boolean) => Promise<void>;
   // 文案快讯
   toast: { text: string; tone?: "ok" | "err" } | null;
 }

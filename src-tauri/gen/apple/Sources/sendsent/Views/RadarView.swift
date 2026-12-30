@@ -2,343 +2,320 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 
-/// AirDrop 式雷达:我居中,附近设备环绕;点选后在底部发送并设置加密/校验。
 struct RadarView: View {
     let openTransfers: () -> Void
-    @State private var preparing = false
-    @EnvironmentObject var core: Core
+    let openProfile: () -> Void
+    let openSettings: () -> Void
+    let foreground: Bool
+    @EnvironmentObject private var core: Core
     @Environment(\.colorScheme) private var scheme
-    @State private var selected: Peer?
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @AppStorage("sendSecure") private var secure = false
+    @AppStorage("sendVerify") private var verify = false
+    @State private var page = 0
+    @State private var selectedID: String?
+    @State private var showAdd = false
     @State private var showImporter = false
     @State private var showPhotoPicker = false
+    @State private var preparing = false
     @State private var photoItems: [PhotosPickerItem] = []
-    @State private var showAdd = false
-    @State private var secure = false
-    @State private var verify = false
-    @State private var pulse = false
-    @State private var spin = false
+    @State private var documents: [URL] = []
 
-    private var isDark: Bool { scheme == .dark }
     private var peers: [Peer] { core.visiblePeers }
-    private var active: TransferProgress? {
-        core.progress.values.sorted { $0.session_id < $1.session_id }.first
-    }
-    private var initial: String { String((core.identity?.name ?? "我").prefix(1)).uppercased() }
-    private var subtitle: String {
-        peers.isEmpty ? "正在同一局域网里寻找…" : "同一局域网 · 找到 \(peers.count) 台设备"
+    private var selected: Peer? { peers.first { $0.id == selectedID } }
+    private var count: Int { documents.count + photoItems.count }
+    private var dark: Bool { scheme == .dark }
+    private var scanning: Bool {
+        foreground && phase == .active && !reduceMotion && !showAdd && !showPhotoPicker
+            && !showImporter && core.requests.isEmpty
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            radar
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .background(AmbientBackground())
-        .toolbar(.hidden, for: .navigationBar)
-        .safeAreaInset(edge: .bottom, spacing: 0) { actionBar }
-        .fileImporter(
-            isPresented: $showImporter,
-            allowedContentTypes: [.data, .image, .movie, .audio, .pdf, .text, .archive],
-            allowsMultipleSelection: true
-        ) { result in
-            if case let .failure(error) = result {
-                if (error as NSError).code != NSUserCancelledError { core.flash("无法读取所选文件") }
-            } else if case let .success(urls) = result, !urls.isEmpty, let p = selected {
-                core.send(peer: p, files: urls, secure: secure, verify: verify)
+        GeometryReader { geo in
+            let compact = geo.size.height < 495 || typeSize.isAccessibilitySize
+            ZStack {
+                scenery
+                VStack(spacing: 6) {
+                    header
+                    radar(compact: compact)
+                    dock
+                        .frame(maxWidth: 520)
+                        .padding(.horizontal, 15).padding(.bottom, 12)
+                }
             }
         }
         .sheet(isPresented: $showAdd) { NavigationStack { AddDeviceView() } }
-        .photosPicker(
-            isPresented: $showPhotoPicker,
-            selection: $photoItems,
-            maxSelectionCount: 30,
-            matching: .any(of: [.images, .videos])
-        )
-        .onChange(of: photoItems) { _, items in
-            guard !items.isEmpty else { return }
-            Task { await sendPhotos(items) }
-        }
-        .onAppear { pulse = true; spin = true }
-        .onChange(of: peers) { _, new in
-            if let s = selected {
-                selected = new.first { $0.id == s.id }
-                if selected == nil { core.flash("所选设备已离线") }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls):
+                if !urls.isEmpty { photoItems = []; documents = urls }
+            case .failure(let error):
+                if (error as NSError).code != NSUserCancelledError { core.flash("无法读取所选文件") }
             }
         }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItems,
+                      maxSelectionCount: 30, matching: .any(of: [.images, .videos]))
+        .onChange(of: photoItems) { _, items in if !items.isEmpty { documents = [] } }
+        .onChange(of: peers.map(\.id)) { _, ids in
+            page = min(page, max(0, ids.count - 1) / 4)
+            if let selectedID, !ids.contains(selectedID) {
+                self.selectedID = nil
+                core.flash("所选设备已离线，请重新选择")
+            }
+        }
+        .sensoryFeedback(.selection, trigger: selectedID)
+        .animation(reduceMotion ? nil : DS.Anim.snappy, value: selectedID)
+        .animation(reduceMotion ? nil : DS.Anim.snappy, value: count)
+        .animation(reduceMotion ? nil : DS.Anim.snappy, value: core.progress.count)
     }
 
-    // MARK: 顶部
+    private var scenery: some View {
+        ZStack {
+            LinearGradient(colors: dark ? [Color(red: 0.06, green: 0.13, blue: 0.26),
+                                           Color(red: 0.18, green: 0.32, blue: 0.49)] :
+                            [Color(red: 0.7, green: 0.85, blue: 1), Color(red: 0.95, green: 0.98, blue: 1), .white],
+                           startPoint: .top, endPoint: .bottom)
+            Image("alpine").resizable().opacity(dark ? 0.46 : 1)
+        }
+        .ignoresSafeArea().accessibilityHidden(true)
+    }
 
     private var header: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("附近").font(Type.display())
-                Text(subtitle).font(Type.footnote()).foregroundStyle(.secondary)
-            }
+        HStack(spacing: 9) {
+            Image("brand").resizable().frame(width: 30, height: 30).clipShape(RoundedRectangle(cornerRadius: 8))
+            Text("SendSent").font(.system(size: 24, weight: .bold)).minimumScaleFactor(0.75).lineLimit(1)
             Spacer()
             Button { showAdd = true } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .frame(width: 40, height: 40)
-                    .background(Circle().fill(Color.ssField))
-                    .overlay(Circle().strokeBorder(Color.ssCardBorder, lineWidth: 0.5))
-            }
-            .accessibilityLabel("添加设备")
+                Image(systemName: "viewfinder").font(.title2).frame(width: 44, height: 44)
+                    .background(.thinMaterial, in: Circle())
+            }.accessibilityLabel("扫码或输入地址")
+            Button(action: openSettings) {
+                Image("avatar_snow").resizable().frame(width: 37, height: 37).clipShape(Circle())
+                    .overlay(Circle().strokeBorder(.white.opacity(0.8)))
+                    .overlay(alignment: .bottomTrailing) { online }
+                    .frame(width: 44, height: 44)
+            }.accessibilityLabel("本机设置")
         }
-        .padding(.horizontal, DS.Spacing.lg)
-        .padding(.top, DS.Spacing.sm)
+        .buttonStyle(.plain).padding(.horizontal, 19).padding(.top, 8)
     }
 
-    // MARK: 雷达
+    private var online: some View {
+        Circle().fill(core.ready ? Color.green : .gray).frame(width: 10, height: 10)
+            .overlay(Circle().stroke(.white, lineWidth: 1.5))
+    }
 
-    private var radar: some View {
+    private func radar(compact: Bool) -> some View {
         GeometryReader { geo in
+            let pages = max(1, (peers.count + 3) / 4)
+            let current = min(page, pages - 1)
+            let visible = Array(peers.dropFirst(current * 4).prefix(4))
             let w = geo.size.width
             let h = geo.size.height
-            let center = CGPoint(x: w / 2, y: h * 0.5)
-            let radius = min(w, h) * 0.33
-
-            if !peers.isEmpty && (peers.count > 4 || min(w, h) < 350) {
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(peers) { peer in
-                            Button {
-                                selected = selected?.id == peer.id ? nil : peer
-                            } label: {
-                                HStack {
-                                    PlatformAvatar(peer: peer, size: 42)
-                                    Text(peer.name).lineLimit(2)
-                                    Spacer()
-                                    if selected?.id == peer.id {
-                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.indigo)
-                                    }
-                                }
-                                .padding(12)
-                                .ssCard()
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(DS.Spacing.md)
-                }
-            } else {
-                ZStack {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture { withAnimation(DS.Anim.quick) { selected = nil } }
-
-                    Circle()
-                        .fill(RadialGradient(colors: [Color.indigo.opacity(isDark ? 0.28 : 0.13), .clear],
-                                             center: .center, startRadius: 0, endRadius: radius * 1.5))
-                        .frame(width: radius * 3, height: radius * 3)
-                        .position(center)
-                        .allowsHitTesting(false)
-
-                    ring(radius * 1.34, dashed: false, center)
-                    ring(radius * 1.02, dashed: true, center)
-                    ring(radius * 0.70, dashed: false, center)
-
-                    Circle()
-                        .fill(AngularGradient(
-                            gradient: Gradient(colors: [Color.indigo.opacity(isDark ? 0.14 : 0.10), .clear]),
-                            center: .center, startAngle: .degrees(0), endAngle: .degrees(90)))
-                        .frame(width: radius * 1.34 * 2, height: radius * 1.34 * 2)
-                        .rotationEffect(.degrees(spin ? 360 : 0))
-                        .animation(.linear(duration: 6).repeatForever(autoreverses: false), value: spin)
-                        .position(center)
-                        .allowsHitTesting(false)
-
-                    pulseRings(center, radius * 0.70)
-
-                    meNode.position(center)
-
-                    ForEach(Array(peers.enumerated()), id: \.element.id) { idx, peer in
-                        let a = angle(index: idx, count: peers.count)
-                        peerNode(peer)
-                            .position(x: center.x + CGFloat(cos(a)) * radius,
-                                      y: center.y + CGFloat(sin(a)) * radius)
-                    }
-                }
-            }
-        }
-    }
-
-    private func ring(_ r: CGFloat, dashed: Bool, _ c: CGPoint) -> some View {
-        Circle()
-            .strokeBorder(Color.primary.opacity(isDark ? 0.09 : 0.12),
-                          style: StrokeStyle(lineWidth: 1, dash: dashed ? [4, 6] : []))
-            .frame(width: r * 2, height: r * 2)
-            .position(c)
-    }
-
-    private func pulseRings(_ c: CGPoint, _ base: CGFloat) -> some View {
-        ForEach(0..<3, id: \.self) { i in
-            Circle()
-                .stroke(Color.indigo.opacity(isDark ? 0.22 : 0.18), lineWidth: 1.5)
-                .frame(width: base * 2, height: base * 2)
-                .scaleEffect(pulse ? 2.0 : 0.62)
-                .opacity(pulse ? 0 : 0.75)
-                .animation(.easeOut(duration: 3.4).repeatForever(autoreverses: false).delay(Double(i) * 1.05),
-                           value: pulse)
-                .position(c)
-        }
-        .allowsHitTesting(false)
-    }
-
-    private var meNode: some View {
-        VStack(spacing: 8) {
+            let center = CGPoint(x: w / 2, y: h * 0.62)
+            let radius = min(w * 0.95, h * 0.69)
             ZStack {
-                Circle().fill(Color.indigo.opacity(isDark ? 0.35 : 0.22)).frame(width: 78, height: 78).blur(radius: 20)
-                Circle()
-                    .fill(LinearGradient(colors: [Color(red: 0.65, green: 0.71, blue: 0.99), .indigo],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 80, height: 80)
-                    .overlay(Text(initial).font(.system(size: 30, weight: .semibold)).foregroundStyle(.white))
-            }
-            Text("我 · \(platformLabel(core.identity?.platform ?? "ios"))")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 10).padding(.vertical, 3)
-                .background(Capsule().fill(Color.ssField))
-        }
-    }
-
-    private func peerNode(_ peer: Peer) -> some View {
-        let isSel = selected?.device_id == peer.device_id
-        return Button {
-            withAnimation(DS.Anim.bouncy) { selected = isSel ? nil : peer }
-        } label: {
-            VStack(spacing: 8) {
-                ZStack {
-                    Circle().fill(Color.indigo.opacity(isSel ? 0.16 : 0)).frame(width: 84, height: 84)
-                    PlatformAvatar(peer: peer, size: isSel ? 66 : 58)
-                        .shadow(color: isSel ? Color.indigo.opacity(0.35) : .black.opacity(isDark ? 0.12 : 0.10),
-                                radius: isSel ? 14 : 5, y: 3)
-                }
-                .frame(height: 84)
-                Text(peer.name)
-                    .font(.system(size: 12, weight: isSel ? .semibold : .regular))
-                    .foregroundStyle(isSel ? .primary : .secondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: 100)
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func angle(index: Int, count: Int) -> Double {
-        return -.pi / 2 + (2 * .pi) * Double(index) / Double(count)
-    }
-
-    // MARK: 底部操作
-
-    private var actionBar: some View {
-        VStack(spacing: DS.Spacing.sm) {
-            if preparing {
-                HStack { ProgressView(); Text("正在准备文件…").font(Type.callout()) }
-            } else if let p = active {
-                Button(action: openTransfers) { progressRow(p) }.buttonStyle(.plain)
-            }
-
-            if let p = selected {
-                HStack(spacing: DS.Spacing.md) {
-                    PlatformAvatar(peer: p, size: 46)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(p.name).font(Type.titleSmall()).lineLimit(1)
-                        Text("\(platformLabel(p.platform)) · 已选择")
-                            .font(Type.caption()).foregroundStyle(.secondary)
+                RadarBackdrop(radius: radius, scanning: scanning)
+                    .position(center).allowsHitTesting(false)
+                if compact || h < 380 {
+                    ScrollView {
+                        LazyVStack(spacing: 8) {
+                            if peers.isEmpty { Text("正在搜索附近设备…").padding() }
+                            ForEach(peers) { peer in
+                                Button { choose(peer) } label: {
+                                    HStack {
+                                        gadget(peer.platform, size: 40)
+                                        Text(peer.name).lineLimit(2)
+                                        Spacer()
+                                        if let p = task(peer) { Text(p.title).font(.caption) }
+                                        if peer.id == selectedID { Image(systemName: "checkmark.circle.fill") }
+                                    }
+                                    .padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                                }
+                            }
+                            Button("我的设备与二维码", action: openProfile).buttonStyle(.bordered)
+                        }.padding(16)
+                    }.buttonStyle(.plain)
+                } else {
+                    HStack {
+                        if pages > 1 {
+                            Button("上一组", systemImage: "chevron.left") { page = current - 1 }
+                                .labelStyle(.iconOnly).disabled(current == 0).frame(width: 44, height: 44)
+                            Text("附近设备 \(current + 1) / \(pages)")
+                            Button("下一组", systemImage: "chevron.right") { page = current + 1 }
+                                .labelStyle(.iconOnly).disabled(current + 1 >= pages).frame(width: 44, height: 44)
+                        } else {
+                            Text(peers.isEmpty ? "正在搜索同一局域网的设备…" :
+                                count > 0 ? "轻点接收设备" : "轻点附近设备发送")
+                        }
+                    }.font(.subheadline).foregroundStyle(.secondary)
+                        .position(x: w / 2, y: 17)
+                    if peers.isEmpty {
+                        Button("找不到设备？") { showAdd = true }
+                            .font(.callout).buttonStyle(.bordered).buttonBorderShape(.capsule)
+                            .position(x: w / 2, y: h * 0.29)
                     }
-                    Spacer(minLength: DS.Spacing.xs)
+                    ForEach(Array(visible.enumerated()), id: \.element.id) { index, peer in
+                        let point = point(index, total: visible.count, width: w, height: h)
+                        let p = task(peer)
+                        if let p, p.state == "transferring", scanning {
+                            TransferPulse(start: p.receiving ? point : center, end: p.receiving ? center : point)
+                        }
+                        peerButton(peer, progress: p, width: min(w * 0.32, 146))
+                            .position(point)
+                            .transition(reduceMotion ? .opacity : .scale.combined(with: .opacity))
+                    }
+                    Button(action: openProfile) {
+                        gadget("ios", size: 53)
+                            .frame(width: 66, height: 66)
+                            .background(.thickMaterial, in: Circle())
+                            .background(Circle().fill(.white.opacity(0.3)).padding(-7))
+                            .overlay(alignment: .top) {
+                                HStack(spacing: 6) {
+                                    online
+                                    Text(core.identity?.name ?? "iPhone").font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                }
+                                .padding(.vertical, 5).padding(.horizontal, 12)
+                                .background(.regularMaterial, in: Capsule())
+                                .frame(width: min(w * 0.72, 280)).offset(y: 80)
+                            }
+                    }.buttonStyle(.plain).position(center).accessibilityLabel("本机与二维码")
+                }
+            }.animation(reduceMotion ? nil : DS.Anim.smooth, value: visible.map(\.id))
+        }
+    }
+
+    private func point(_ index: Int, total: Int, width: CGFloat, height: CGFloat) -> CGPoint {
+        let positions: [[CGPoint]] = [
+            [], [.init(x: 0.5, y: 0.25)],
+            [.init(x: 0.25, y: 0.31), .init(x: 0.75, y: 0.31)],
+            [.init(x: 0.5, y: 0.19), .init(x: 0.19, y: 0.43), .init(x: 0.81, y: 0.43)],
+            [.init(x: 0.27, y: 0.19), .init(x: 0.73, y: 0.19),
+             .init(x: 0.17, y: 0.45), .init(x: 0.83, y: 0.45)]
+        ]
+        let p = positions[total][index]
+        return CGPoint(x: width / 2 + (p.x - 0.5) * min(width, 700), y: height * p.y)
+    }
+
+    private func task(_ peer: Peer) -> TransferProgress? {
+        core.progress.values.first { $0.peerID == peer.id }
+    }
+
+    private func choose(_ peer: Peer) {
+        if preparing { return }
+        if task(peer) != nil { openTransfers(); return }
+        selectedID = peer.id == selectedID ? nil : peer.id
+    }
+
+    @ViewBuilder private func gadget(_ platform: String, size: CGFloat) -> some View {
+        if ["ios", "macos", "android", "windows", "linux"].contains(platform) {
+            Image("peer_" + platform).resizable().scaledToFit().frame(width: size, height: size)
+                .shadow(color: .black.opacity(0.16), radius: 3, y: 3)
+        } else { Image(systemName: "display").font(.title) }
+    }
+
+    private func peerButton(_ peer: Peer, progress: TransferProgress?, width: CGFloat) -> some View {
+        let chosen = selectedID == peer.id
+        return Button { choose(peer) } label: {
+            gadget(peer.platform, size: 57)
+                .frame(width: 74, height: 74)
+                .background(.thinMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(chosen ? .blue : .white.opacity(0.54), lineWidth: chosen ? 2 : 1))
+                .shadow(color: .black.opacity(0.09), radius: 12, y: 6)
+                .overlay {
+                    if let p = progress, p.waiting {
+                        ProgressView().padding(6).background(.regularMaterial, in: Circle()).offset(x: 24, y: 24)
+                    } else if let p = progress {
+                        Circle().trim(from: 0, to: p.fraction)
+                            .stroke(.blue, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if chosen { Image(systemName: "checkmark.circle.fill").font(.title2).foregroundStyle(.white, .blue) }
+                }
+                .scaleEffect(chosen && !reduceMotion ? 1.06 : 1)
+                .overlay(alignment: .top) {
+                    VStack(spacing: 1) {
+                        Text(peer.name).font(.footnote.weight(.semibold)).lineLimit(1)
+                        if let p = progress {
+                            Text(p.state == "transferring" ? "\(Int(p.fraction * 100))%" : p.title)
+                                .font(.caption2.bold()).foregroundStyle(.blue)
+                        }
+                    }.frame(width: width).offset(y: 81)
+                }
+                .frame(width: width, height: 112)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    @ViewBuilder private var dock: some View {
+        if preparing {
+            HStack { ProgressView(); Text("正在准备文件…") }.padding().background(.regularMaterial, in: Capsule())
+        } else if count > 0 {
+            HStack(spacing: 8) {
+                Button("取消", systemImage: "xmark.circle.fill") { documents = []; photoItems = []; selectedID = nil }
+                    .labelStyle(.iconOnly).font(.title2).frame(width: 40, height: 44)
+                VStack(alignment: .leading) {
+                    Text(selected?.name ?? "选择接收设备").font(.headline).lineLimit(1)
+                    Text(count == 1 ? documents.first?.lastPathComponent ?? "1 项媒体" : "已选 \(count) 项")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Button("发送", action: send).buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                    .disabled(selected == nil)
+            }.padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26))
+        } else if let p = core.progress.values.first, selected == nil {
+            Button(action: openTransfers) {
+                HStack {
+                    if p.waiting { ProgressView() } else { ProgressView(value: p.fraction).frame(width: 66) }
+                    Text(core.progress.count > 1 ? "\(core.progress.count) 项传输" : "\(p.title) · \(p.peerName)")
+                        .lineLimit(1)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                }.font(.callout.weight(.medium)).padding().background(.regularMaterial, in: Capsule())
+            }.buttonStyle(.plain)
+        } else {
+            HStack(spacing: 4) {
+                if selected == nil {
+                    Button(action: openTransfers) { Label("传输记录", systemImage: "clock.arrow.circlepath") }
+                        .buttonStyle(.plain).padding(.horizontal, 12).frame(minHeight: 46)
                     Menu {
-                        Button { showImporter = true } label: {
-                            Label("从「文件」选择", systemImage: "folder")
-                        }
-                        Button { showPhotoPicker = true } label: {
-                            Label("从相册选择", systemImage: "photo.on.rectangle")
-                        }
-                    } label: {
-                        Label("发送文件", systemImage: "paperplane.fill")
-                            .font(Type.calloutEm())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, DS.Spacing.md)
-                            .frame(height: 40)
-                            .background(Capsule().fill(Color.indigo))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(preparing)
+                        Button("照片和视频", systemImage: "photo.on.rectangle") { showPhotoPicker = true }
+                        Button("浏览文件", systemImage: "folder") { showImporter = true }
+                    } label: { Label("选择文件", systemImage: "plus").frame(minHeight: 30) }
+                        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                } else {
+                    Button("取消", systemImage: "xmark") { selectedID = nil }
+                        .labelStyle(.iconOnly).frame(width: 40, height: 44)
+                    Button("照片", systemImage: "photo") { showPhotoPicker = true }.frame(minHeight: 44)
+                    Button("文件", systemImage: "folder") { showImporter = true }
+                        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).padding(.leading, 12)
                 }
-
-                Divider().overlay(Color.ssHairline)
-
-                HStack(spacing: DS.Spacing.sm) {
-                    toggleChip("加密传输", "lock.fill", $secure)
-                    toggleChip("SHA-256", "checkmark.shield.fill", $verify)
-                }
-            } else if peers.isEmpty {
-                Button { showAdd = true } label: {
-                    Label("扫码或输入 IP 添加设备", systemImage: "qrcode.viewfinder")
-                        .frame(maxWidth: .infinity, minHeight: 32)
-                }
-                .buttonStyle(.bordered)
-            } else {
-                Text("点按设备选择，再次点按取消")
-                    .font(Type.callout())
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, DS.Spacing.xs)
-            }
+            }.font(.callout.weight(.semibold)).padding(6).background(.regularMaterial, in: Capsule())
+                .shadow(color: .black.opacity(0.16), radius: 12, y: 5)
         }
-        .padding(.horizontal, DS.Spacing.md)
-        .padding(.top, DS.Spacing.sm)
-        .padding(.bottom, DS.Spacing.xs)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider().overlay(Color.ssHairline) }
-        .animation(DS.Anim.snappy, value: selected)
     }
 
-    private func progressRow(_ p: TransferProgress) -> some View {
-        HStack(spacing: DS.Spacing.sm) {
-            if p.waiting { ProgressView() }
-            Text("\(p.title) · \(p.peerName)").font(Type.calloutEm()).lineLimit(1)
-            Spacer(minLength: 0)
-            if !p.waiting {
-                Text("\(Int(p.fraction * 100))%").font(Type.mono(12))
-            }
-            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+    private func send() {
+        guard let peer = selected else { return }
+        if !documents.isEmpty {
+            core.send(peer: peer, files: documents, secure: secure, verify: verify)
+            documents = []
+            selectedID = nil
+        } else {
+            preparing = true
+            Task { await sendPhotos(photoItems) }
         }
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
     }
-
-    private func toggleChip(_ title: String, _ symbol: String, _ isOn: Binding<Bool>) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol).font(.system(size: 12))
-            Text(title).font(.system(size: 13, weight: .medium))
-            Spacer(minLength: 4)
-            MiniSwitch(isOn: isOn)
-        }
-        .foregroundStyle(isOn.wrappedValue ? Color.indigo : Color.secondary)
-        .padding(.horizontal, 12)
-        .frame(height: 44)
-        .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(isOn.wrappedValue ? Color.indigo.opacity(0.14) : Color.ssCard))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(isOn.wrappedValue ? Color.indigo.opacity(0.30) : Color.ssCardBorder, lineWidth: 0.5))
-        .contentShape(Rectangle())
-        .onTapGesture { withAnimation(DS.Anim.quick) { isOn.wrappedValue.toggle() } }
-        .accessibilityRepresentation { Toggle(title, isOn: isOn) }
-    }
-
-    /// 相册选择 → 写入临时文件 → 发送(PhotosPicker 跨进程选择,不需要相册权限)。
     private func sendPhotos(_ items: [PhotosPickerItem]) async {
-        guard let peer = selected else { photoItems = []; return }
+        guard let peer = selected else { preparing = false; return }
         let secure = self.secure
         let verify = self.verify
         preparing = true
-        defer { preparing = false; photoItems = [] }
+        defer { preparing = false; photoItems = []; selectedID = nil }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sendsent-\(UUID())", isDirectory: true)
         let cleanup = { () -> Void in try? FileManager.default.removeItem(at: dir) }
         do {
@@ -353,6 +330,11 @@ struct RadarView: View {
                 try await Task.detached(priority: .userInitiated) { try data.write(to: url) }.value
                 urls.append(url)
             }
+            guard selected?.id == peer.id else {
+                cleanup()
+                core.flash("设备已离线，未发送文件")
+                return
+            }
             core.send(peer: peer, files: urls, secure: secure, verify: verify, cleanup: cleanup)
         } catch {
             cleanup()
@@ -361,26 +343,42 @@ struct RadarView: View {
     }
 }
 
-// MARK: - 迷你开关
 
-struct MiniSwitch: View {
-    @Binding var isOn: Bool
+private struct TransferPulse: View {
+    let start: CGPoint
+    let end: CGPoint
+    @State private var moving = false
     var body: some View {
-        Capsule()
-            .fill(isOn ? Color.indigo : Color.ssField)
-            .frame(width: 38, height: 22)
-            .overlay(alignment: isOn ? .trailing : .leading) {
-                Circle().fill(.white)
-                    .frame(width: 18, height: 18)
-                    .padding(2)
-                    .shadow(color: .black.opacity(0.3), radius: 1, y: 1)
-            }
-            .animation(DS.Anim.quick, value: isOn)
+        Circle().fill(.blue).frame(width: 7, height: 7)
+            .background(Circle().fill(.blue.opacity(0.18)).padding(-5))
+            .position(moving ? end : start).allowsHitTesting(false)
+            .onAppear { withAnimation(.easeInOut(duration: 1.65).repeatForever(autoreverses: false)) { moving = true } }
     }
 }
 
-// MARK: - 环境光背景
+private struct RadarBackdrop: View {
+    let radius: CGFloat
+    let scanning: Bool
+    @State private var spinning = false
 
+    var body: some View {
+        ZStack {
+            ForEach(1...5, id: \.self) { index in
+                Circle().stroke(.blue.opacity(0.21 - Double(index) * 0.022), lineWidth: 1)
+                    .frame(width: radius * CGFloat(index) * 0.4)
+            }
+            if scanning {
+                Circle().fill(AngularGradient(stops: [.init(color: .clear, location: 0.77),
+                                                     .init(color: .blue.opacity(0.12), location: 1)], center: .center))
+                    .rotationEffect(.degrees(spinning ? 360 : 0))
+                    .onAppear {
+                        spinning = false
+                        withAnimation(.linear(duration: 11).repeatForever(autoreverses: false)) { spinning = true }
+                    }
+            }
+        }.frame(width: radius * 2, height: radius * 2).accessibilityHidden(true)
+    }
+}
 struct AmbientBackground: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {

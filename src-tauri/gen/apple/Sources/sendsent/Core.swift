@@ -18,8 +18,8 @@ final class Core: ObservableObject {
     @Published var progress: [String: TransferProgress] = [:]
     @Published var history: [HistoryRecord] = []
     @Published private(set) var requests: [TransferRequest] = []
-    private var incoming: [String: String] = [:]
-    private var outgoing: [String: String] = [:]
+    private var incoming: [String: Peer] = [:]
+    private var outgoing: [String: Peer] = [:]
     private var releaseFiles: [String: () -> Void] = [:]
     private var receiveFolders: [String: FolderAccess] = [:]
     private var dismissToast: Task<Void, Never>?
@@ -127,13 +127,15 @@ final class Core: ObservableObject {
         case "Request":
             if let request = try? JSONDecoder().decode(TransferRequest.self, from: data),
                incoming[request.id] == nil {
-                incoming[request.id] = request.sender.name
+                incoming[request.id] = request.sender
                 requests.append(request)
             }
         case "Progress":
             if var e = try? JSONDecoder().decode(TransferProgress.self, from: data) {
                 e.receiving = incoming[e.id] != nil
-                e.peerName = incoming[e.id] ?? outgoing[e.id] ?? "未知设备"
+                let peer = incoming[e.id] ?? outgoing[e.id]
+                e.peerID = peer?.id
+                e.peerName = peer?.name ?? "未知设备"
                 progress[e.session_id] = e
             }
         case "Finished":
@@ -145,7 +147,7 @@ final class Core: ObservableObject {
                 receiveFolders.removeValue(forKey: id)
                 let sender = incoming.removeValue(forKey: id)
                 let recipient = outgoing.removeValue(forKey: id)
-                let name = sender ?? recipient ?? "未知设备"
+                let name = (sender ?? recipient)?.name ?? "未知设备"
                 switch e.state {
                 case "completed": flash(sender == nil ? "已发送给 \(name)" : "已接收来自 \(name) 的文件")
                 case "rejected": flash(sender == nil ? "\(name) 拒绝了传输" : "已拒绝 \(name) 的请求")
@@ -181,7 +183,7 @@ final class Core: ObservableObject {
         }
         do {
             let id = try ffiSend(peerId: peer.id, files: files.map(\.path), secure: secure, verify: verify)
-            outgoing[id] = peer.name
+            outgoing[id] = peer
             releaseFiles[id] = release
         } catch {
             release()
@@ -243,8 +245,6 @@ final class Core: ObservableObject {
     }
 
     // MARK: - 查询
-
-    func qrBase64() -> String? { try? ffiQr(size: 1024) }
 
     func history(for peer: Peer) -> [HistoryRecord] {
         history.filter { $0.peer_name == peer.name }

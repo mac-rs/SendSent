@@ -5,6 +5,25 @@
 
 package com.mankong.sendsent.ui
 
+import androidx.compose.animation.Crossfade
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.mankong.sendsent.RequestInfo
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -17,7 +36,6 @@ import android.provider.DocumentsContract
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -27,31 +45,23 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.Role
 import com.mankong.sendsent.FileInfo
 import android.util.Base64
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -61,7 +71,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -69,6 +78,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -82,26 +93,17 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DevicesOther
-import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.Laptop
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Smartphone
-import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -112,8 +114,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Switch
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -144,45 +145,32 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.gestures.detectTapGestures
 import com.mankong.sendsent.Core
 import com.mankong.sendsent.HistoryItem
-import com.mankong.sendsent.Peer
 import com.mankong.sendsent.Progress
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import kotlin.math.cos
 import kotlin.math.min
-import kotlin.math.roundToInt
-import kotlin.math.sin
 
-private val Indigo = Color(0xFF5B54F0)
 private val Green = Color(0xFF34C759)
 
 @Composable
-fun App(core: Core, onPickFiles: (String, Boolean, Boolean) -> Unit) {
+fun App(core: Core) {
     val context = LocalContext.current
     var theme by remember { mutableStateOf(ThemePrefs.get(context)) }
     val dark = when (theme) {
@@ -190,10 +178,12 @@ fun App(core: Core, onPickFiles: (String, Boolean, Boolean) -> Unit) {
         "dark" -> true
         else -> isSystemInDarkTheme()
     }
-    val scheme = if (android.os.Build.VERSION.SDK_INT >= 31) {
-        if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-    } else {
-        if (dark) darkColorScheme() else lightColorScheme()
+    val scheme = remember(context, dark) {
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        } else {
+            if (dark) darkColorScheme() else lightColorScheme()
+        }
     }
 
     val view = LocalView.current
@@ -215,334 +205,95 @@ fun App(core: Core, onPickFiles: (String, Boolean, Boolean) -> Unit) {
             }
         }
 
-        val active by core.progress.collectAsState()
+        BackHandler(enabled = tab != 0) { tab = 0 }
         val requests by core.requests.collectAsState()
-        requests.firstOrNull()?.let { r ->
-            var error by remember(r.sessionId) { mutableStateOf<String?>(null) }
-            AlertDialog(
-                onDismissRequest = {},
-                title = { Text(if (requests.size > 1) "收到文件 · ${requests.size} 个待处理" else "收到文件") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("${r.senderName} 想发送 ${r.files.size} 项 · ${size(r.size)}", maxLines = 3, overflow = TextOverflow.Ellipsis)
-                        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                        FileList(r.files)
-                    }
-                },
-                confirmButton = { Button({ error = core.respond(r.sessionId, true) }) { Text("接受") } },
-                dismissButton = { OutlinedButton({ error = core.respond(r.sessionId, false) }) { Text("拒绝") } },
-            )
-        }
-
+        val pages = rememberSaveableStateHolder()
         Scaffold(
             snackbarHost = { SnackbarHost(snackbar) },
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             containerColor = MaterialTheme.colorScheme.surface,
-            bottomBar = {
-                NavigationBar {
-                    NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Icons.Default.Radar, null) }, label = { Text("附近") })
-                    NavigationBarItem(tab == 1, { tab = 1 }, {
-                        BadgedBox(badge = { if (active.isNotEmpty()) Badge { Text(active.size.toString()) } }) {
-                            Icon(Icons.AutoMirrored.Filled.Send, null)
-                        }
-                    }, label = { Text("传输") })
-                    NavigationBarItem(tab == 2, { tab = 2 }, { Icon(Icons.Default.Person, null) }, label = { Text("我的") })
-                    NavigationBarItem(tab == 3, { tab = 3 }, { Icon(Icons.Default.Settings, null) }, label = { Text("设置") })
-                }
-            },
         ) { pad ->
-            Box(Modifier.padding(pad).fillMaxSize()) {
-                when (tab) {
-                    0 -> RadarScreen(core, onPickFiles) { tab = 1 }
-                    1 -> TransfersScreen(core) { tab = 0 }
-                    2 -> ProfileScreen(core)
-                    else -> SettingsScreen(core, theme) { theme = it; ThemePrefs.set(context, it) }
+            Crossfade(tab, Modifier.padding(pad).fillMaxSize(), tween(180), label = "page") { page ->
+                pages.SaveableStateProvider(page) {
+                    when (page) {
+                        0 -> RadarScreen(core, dark) { tab = it }
+                        1 -> TransfersScreen(core) { tab = 0 }
+                        2 -> ProfileScreen(core) { tab = it }
+                        else -> SettingsScreen(core, theme, { tab = it }) { theme = it; ThemePrefs.set(context, it) }
+                    }
                 }
             }
+        }
+        requests.firstOrNull()?.let { request ->
+            IncomingRequest(request, requests.size, core)
         }
     }
 }
 
-// ===================== 附近(雷达) =====================
-
 @Composable
-private fun RadarScreen(core: Core, onPickFiles: (String, Boolean, Boolean) -> Unit, openTransfers: () -> Unit) {
-    val allPeers by core.peers.collectAsState()
-    val hidden by core.hidden.collectAsState()
-    val progress by core.progress.collectAsState()
-    val identity by core.identity.collectAsState()
-    val peers = remember(allPeers, hidden) { allPeers.filterNot { it.id in hidden } }
-    val preparing by core.preparing.collectAsState()
-    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
-    val selected = peers.firstOrNull { it.id == selectedId }
-    var secure by rememberSaveable { mutableStateOf(false) }
-    var verify by rememberSaveable { mutableStateOf(false) }
-    var showAdd by rememberSaveable { mutableStateOf(false) }
-
-    LaunchedEffect(peers) {
-        if (selectedId != null && selected == null) {
-            selectedId = null
-            core.flash("所选设备已离线")
-        }
-    }
-
-    Column(Modifier.fillMaxSize()) {
-        TopAppBar(
-            title = {
-                Column {
-                    Text("附近", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        if (peers.isEmpty()) "正在同一局域网里寻找…" else "同一局域网 · 找到 ${peers.size} 台设备",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-            actions = {
-                IconButton({ showAdd = true }) { Icon(Icons.Default.Add, "添加设备") }
-            },
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-        )
-
-        if (preparing) {
-            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.width(12.dp))
-                Text("正在准备文件…")
-            }
-        } else progress.values.firstOrNull()?.let { ActiveBanner(it, openTransfers) }
-
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            RadarField(
-                peers = peers,
-                initial = (identity?.name ?: "我").take(1).uppercase(),
-                mePlatform = platform(identity?.platform ?: "android"),
-                selected = selected,
-                onSelect = { selectedId = if (it.id == selectedId) null else it.id },
-                onDeselect = { selectedId = null },
-            )
-        }
-
-        RadarActionBar(
-            selected = selected, peers = peers, secure = secure, verify = verify,
-            onSecure = { secure = it }, onVerify = { verify = it },
-            preparing = preparing, onAdd = { showAdd = true },
-            onSend = { selected?.let { onPickFiles(it.id, secure, verify) } },
-        )
-    }
-
-    if (showAdd) AddDeviceSheet(core) { showAdd = false }
-}
-
-@Composable
-private fun RadarField(
-    peers: List<Peer>,
-    initial: String,
-    mePlatform: String,
-    selected: Peer?,
-    onSelect: (Peer) -> Unit,
-    onDeselect: () -> Unit,
-) {
-    val transition = rememberInfiniteTransition(label = "radar")
-    val sweep by transition.animateFloat(
-        0f, 360f, infiniteRepeatable(tween(6000, easing = LinearEasing)), label = "sweep",
-    )
-    val pulse by transition.animateFloat(
-        0f, 1f, infiniteRepeatable(tween(3400, easing = LinearEasing)), label = "pulse",
-    )
-    val primary = MaterialTheme.colorScheme.primary
-    val ringColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
-
-    BoxWithConstraints(
-        Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onDeselect() } },
-    ) {
-        if (peers.isNotEmpty() && (peers.size > 4 || maxHeight < 340.dp || maxWidth < 340.dp || LocalDensity.current.fontScale > 1.25f)) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(peers, key = { it.id }) { peer ->
-                    val chosen = peer.id == selected?.id
-                    Surface(
-                        onClick = { onSelect(peer) },
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (chosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                    ) {
-                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Avatar(peer, 42)
-                            Spacer(Modifier.width(12.dp))
-                            Text(peer.name, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            if (chosen) Icon(Icons.Default.Check, "已选择")
+private fun IncomingRequest(request: RequestInfo, count: Int, core: Core) {
+    Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Box(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), contentAlignment = Alignment.BottomCenter) {
+            key(request.sessionId) {
+                val reveal = remember { MutableTransitionState(false).apply { targetState = true } }
+                var error by remember { mutableStateOf<String?>(null) }
+                AnimatedVisibility(
+                    visibleState = reveal,
+                    enter = slideInVertically(tween(240)) { it / 3 } + fadeIn(tween(160)),
+                ) {
+                    Surface(Modifier.widthIn(max = 520.dp).fillMaxWidth(), shape = RoundedCornerShape(28.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                                        Icon(Icons.Default.ArrowDownward, null, Modifier.padding(12.dp).size(24.dp))
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(request.senderName, style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text(if (count > 1) "想发送文件给你 · 还有 ${count - 1} 个请求" else "想发送文件给你",
+                                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+                                    Column(Modifier.padding(14.dp)) {
+                                        Row {
+                                            Text("${request.files.size} 项", Modifier.weight(1f))
+                                            Text(size(request.size), fontWeight = FontWeight.SemiBold)
+                                        }
+                                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                                        FileList(request.files)
+                                    }
+                                }
+                                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                            }
+                            // Keep each decision bound to the visible request, even on rapid taps.
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                val ready = reveal.isIdle && reveal.currentState
+                                OutlinedButton({ error = core.respond(request.sessionId, false) },
+                                    Modifier.weight(1f).heightIn(min = 50.dp), enabled = ready) { Text("拒绝") }
+                                Button({ error = core.respond(request.sessionId, true) },
+                                    Modifier.weight(1f).heightIn(min = 50.dp), enabled = ready) {
+                                    Icon(Icons.Default.Check, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("接受")
+                                }
+                            }
                         }
                     }
                 }
             }
-            return@BoxWithConstraints
-        }
-        val density = LocalDensity.current
-        val wPx = with(density) { maxWidth.toPx() }
-        val hPx = with(density) { maxHeight.toPx() }
-        val center = Offset(wPx / 2f, hPx * 0.5f)
-        val radius = min(wPx, hPx) * 0.33f
-        val half = with(density) { 52.dp.toPx() }
-
-        if (radius <= 0) return@BoxWithConstraints
-        Canvas(Modifier.fillMaxSize()) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(primary.copy(alpha = 0.22f), Color.Transparent),
-                    center = center, radius = radius * 1.5f,
-                ),
-                radius = radius * 1.5f, center = center,
-            )
-            listOf(1.34f to false, 1.02f to true, 0.70f to false).forEach { (f, dashed) ->
-                drawCircle(
-                    color = ringColor, radius = radius * f, center = center,
-                    style = Stroke(
-                        width = 1.dp.toPx(),
-                        pathEffect = if (dashed) PathEffect.dashPathEffect(floatArrayOf(10f, 12f)) else null,
-                    ),
-                )
-            }
-            val r = radius * 1.34f
-            drawArc(
-                color = primary.copy(alpha = 0.14f),
-                startAngle = sweep, sweepAngle = 70f, useCenter = true,
-                topLeft = Offset(center.x - r, center.y - r),
-                size = Size(r * 2, r * 2),
-            )
-            val pr = radius * 0.70f * (0.62f + 0.95f * pulse)
-            drawCircle(
-                color = primary.copy(alpha = (1f - pulse) * 0.22f),
-                radius = pr, center = center, style = Stroke(1.5.dp.toPx()),
-            )
-        }
-
-        Box(
-            Modifier.size(104.dp).offset {
-                IntOffset((center.x - half).roundToInt(), (center.y - half).roundToInt())
-            },
-            contentAlignment = Alignment.TopCenter,
-        ) { MeNode(initial, mePlatform) }
-
-        peers.forEachIndexed { i, p ->
-            val a = angleFor(i, peers.size)
-            val x = center.x + cos(a).toFloat() * radius
-            val y = center.y + sin(a).toFloat() * radius
-            Box(
-                Modifier.size(104.dp).offset {
-                    IntOffset((x - half).roundToInt(), (y - half).roundToInt())
-                },
-                contentAlignment = Alignment.TopCenter,
-            ) {
-                DeviceNode(p, selected?.id == p.id) { onSelect(it) }
-            }
         }
     }
 }
 
 @Composable
-private fun MeNode(initial: String, platformLabel: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            Modifier.size(80.dp).clip(CircleShape)
-                .background(Brush.linearGradient(listOf(Color(0xFFA5B4FC), Indigo))),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(initial, color = Color.White, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
-        }
-        Spacer(Modifier.height(8.dp))
-        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-            Box(
-                Modifier.height(22.dp).padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    "我 · $platformLabel",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
+private fun BackToRadar(onBack: () -> Unit) {
+    IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回附近") }
 }
-
-@Composable
-private fun DeviceNode(p: Peer, selected: Boolean, onSelect: (Peer) -> Unit) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.clickable { onSelect(p) },
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            if (selected) {
-                Box(Modifier.size(84.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)))
-            }
-            Avatar(p, if (selected) 66 else 58)
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            p.name,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 100.dp),
-        )
-    }
-}
-
-@Composable
-private fun RadarActionBar(
-    selected: Peer?,
-    peers: List<Peer>,
-    secure: Boolean,
-    verify: Boolean,
-    onSecure: (Boolean) -> Unit,
-    onVerify: (Boolean) -> Unit,
-    preparing: Boolean,
-    onAdd: () -> Unit,
-    onSend: () -> Unit,
-) {
-    Surface(tonalElevation = 3.dp, shadowElevation = 8.dp, color = MaterialTheme.colorScheme.surfaceContainer) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-            if (selected != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(selected, 46)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(selected.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${platform(selected.platform)} · 已选择", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Button(onClick = onSend, enabled = !preparing, shape = RoundedCornerShape(14.dp)) {
-                        Icon(Icons.AutoMirrored.Filled.Send, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("发送文件")
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                Row {
-                    ToggleChip("加密传输", secure, onSecure, Modifier.weight(1f))
-                    Spacer(Modifier.width(10.dp))
-                    ToggleChip("SHA-256", verify, onVerify, Modifier.weight(1f))
-                }
-            } else if (peers.isEmpty()) {
-                OutlinedButton(onAdd, Modifier.fillMaxWidth()) {
-                    Icon(Icons.Default.QrCode, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("扫码或输入 IP 添加设备")
-                }
-            } else {
-                Text(
-                    "点按设备选择，再次点按取消",
-                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                    textAlign = TextAlign.Center,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-private fun angleFor(index: Int, count: Int) = -Math.PI / 2 + 2 * Math.PI * index / count
 
 // ===================== 传输 =====================
 
@@ -554,14 +305,15 @@ private fun TransfersScreen(core: Core, startSend: () -> Unit) {
     val active by core.progress.collectAsState()
     val history by core.history.collectAsState()
     val saving by core.saving.collectAsState()
-    var dir by remember { mutableStateOf("all") }
-    var status by remember { mutableStateOf("all") }
+    var dir by rememberSaveable { mutableStateOf("all") }
+    var status by rememberSaveable { mutableStateOf("all") }
     var detail by remember { mutableStateOf<HistoryItem?>(null) }
     var clearAll by remember { mutableStateOf(false) }
     var showFilter by remember { mutableStateOf(false) }
     val filtering = dir != "all" || status != "all" || query.isNotBlank()
     val haptic = LocalHapticFeedback.current
     val focus = LocalFocusManager.current
+    val searchFocus = remember { FocusRequester() }
     val visibleActive = active.values.filter {
         (dir == "all" || (dir == "received") == it.receiving) && status == "all" &&
             (query.isBlank() || it.peerName.contains(query, true))
@@ -572,22 +324,29 @@ private fun TransfersScreen(core: Core, startSend: () -> Unit) {
         val s = when (status) { "done" -> h.status == "completed"; "all" -> true; else -> h.status == status }
         d && s && (query.isBlank() || h.peerName.contains(query, true) || h.files.any { it.path.contains(query, true) })
     } }
+    val groups = remember(filtered) { groupByDay(filtered) }
+    val listState = rememberLazyListState()
+    // Anchoring the first history item can hide a newly inserted transfer above it.
+    LaunchedEffect(visibleActive.firstOrNull()?.sessionId) {
+        if (visibleActive.isNotEmpty() && listState.firstVisibleItemIndex <= 2) listState.scrollToItem(0)
+    }
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
+            navigationIcon = { BackToRadar(startSend) },
             title = {
                 Column {
                     Text("传输", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
                     Text(
-                        transfersSubtitle(filtered, filtering, dir, status),
+                        if (visibleActive.isNotEmpty()) "${visibleActive.size} 个任务进行中" else transfersSubtitle(filtered, filtering, dir, status),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             },
             actions = {
-                IconButton(startSend) { Icon(Icons.AutoMirrored.Filled.Send, "选择设备发送文件") }
-                IconButton({ searching = !searching; query = "" }) {
+
+                IconButton({ focus.clearFocus(); searching = !searching; query = "" }) {
                     Icon(if (searching) Icons.Default.Close else Icons.Default.Search, "搜索传输记录")
                 }
                 IconButton({ showFilter = true }) {
@@ -600,8 +359,11 @@ private fun TransfersScreen(core: Core, startSend: () -> Unit) {
             colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
         )
 
-        if (searching) {
-            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        AnimatedVisibility(searching, enter = expandVertically(tween(200)) + fadeIn(),
+            exit = shrinkVertically(tween(160)) + fadeOut()) {
+            LaunchedEffect(searching) { if (searching) searchFocus.requestFocus() }
+            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusRequester(searchFocus),
+                shape = RoundedCornerShape(16.dp), leadingIcon = { Icon(Icons.Default.Search, null) },
                 singleLine = true, placeholder = { Text("搜索文件或设备") },
                 trailingIcon = { if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Default.Close, "清除") } })
         }
@@ -619,7 +381,7 @@ private fun TransfersScreen(core: Core, startSend: () -> Unit) {
             )
         }
 
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
+        LazyColumn(Modifier.weight(1f), state = listState, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
             if (visibleActive.isNotEmpty()) {
                 item { SectionLabel("进行中") }
                 items(visibleActive, key = { "active-" + it.sessionId }) { ActiveRow(it) }
@@ -634,7 +396,7 @@ private fun TransfersScreen(core: Core, startSend: () -> Unit) {
                     }
                 }
             } else {
-                groupByDay(filtered).forEach { g ->
+                groups.forEach { g ->
                     item(key = "day-${g.label}") { DayHeader(g.label, g.items.size) }
                     items(g.items, key = { it.sessionId }) { h ->
                         HistoryRow(h, h.sessionId in saving, core.storage.pending(h.sessionId), onOpen = { focus.clearFocus(); detail = h }) {
@@ -670,30 +432,29 @@ private fun TransfersScreen(core: Core, startSend: () -> Unit) {
                 }
             }
         }
-        AlertDialog(
-            onDismissRequest = { detail = null },
-            title = { Text("传输详情") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text((if (h.direction == "send") "发送给 " else "来自 ") + h.peerName, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text("${resultLabel(h.status)} · ${size(h.bytes)} · ${h.fileCount} 个文件")
-                    Text(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date(h.endedAtMs)))
-                    h.error?.let { Text(it, color = MaterialTheme.colorScheme.error, maxLines = 3) }
-                    fileError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    if (h.sessionId in saving) {
-                        Text("正在保存到所选文件夹…")
-                        CircularProgressIndicator()
-                    } else if (h.hasLocalPaths && h.direction == "recv" && h.status == "completed") {
-                        if (core.storage.pending(h.sessionId)) {
-                            Text("文件保留在应用内，尚未保存到所选文件夹", color = MaterialTheme.colorScheme.error)
-                            OutlinedButton({ core.export(h) }) { Text("重试保存") }
-                        }
-                        FileList(h.files, onOpen = { open(it, false) }, onShare = { open(it, true) })
-                    } else FileList(h.files)
-                }
-            },
-            confirmButton = { TextButton({ detail = null }) { Text("关闭") } },
-        )
+        ModalBottomSheet(onDismissRequest = { detail = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)
+                .padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("传输详情", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text((if (h.direction == "send") "发送给 " else "来自 ") + h.peerName, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("${resultLabel(h.status)} · ${size(h.bytes)} · ${h.fileCount} 个文件")
+                Text(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date(h.endedAtMs)))
+                h.error?.let { Text(it, color = MaterialTheme.colorScheme.error, maxLines = 3) }
+                fileError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (h.sessionId in saving) {
+                    Text("正在保存到所选文件夹…")
+                    CircularProgressIndicator()
+                } else if (h.hasLocalPaths && h.direction == "recv" && h.status == "completed") {
+                    if (core.storage.pending(h.sessionId)) {
+                        Text("文件保留在应用内，尚未保存到所选文件夹", color = MaterialTheme.colorScheme.error)
+                        OutlinedButton({ core.export(h) }) { Text("重试保存") }
+                    }
+                    FileList(h.files, onOpen = { open(it, false) }, onShare = { open(it, true) })
+                } else FileList(h.files)
+                TextButton({ detail = null }, Modifier.fillMaxWidth()) { Text("关闭") }
+            }
+        }
     }
     if (clearAll) {
         AlertDialog(
@@ -803,7 +564,7 @@ private fun HistoryRow(h: HistoryItem, saving: Boolean, pending: Boolean, onOpen
                     Icon(
                         if (h.direction == "send") Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
                         null, Modifier.size(13.dp),
-                        tint = if (h.direction == "send") Indigo else Green,
+                        tint = if (h.direction == "send") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary,
                     )
                     Spacer(Modifier.width(3.dp))
                     Text(
@@ -816,10 +577,12 @@ private fun HistoryRow(h: HistoryItem, saving: Boolean, pending: Boolean, onOpen
             }
             Spacer(Modifier.width(8.dp))
             Column(horizontalAlignment = Alignment.End) {
-                Icon(
-                    if (h.status == "completed") Icons.Default.Check else Icons.Default.Error,
-                    resultLabel(h.status), Modifier.size(16.dp), tint = statusColor(h.status),
-                )
+                if (h.status == "completed") {
+                    Icon(Icons.Default.Check, "已完成", Modifier.size(16.dp), tint = statusColor(h.status))
+                } else {
+                    Text(resultLabel(h.status), style = MaterialTheme.typography.labelSmall,
+                        color = if (h.status == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Spacer(Modifier.height(2.dp))
                 Text(if (saving) "保存中" else if (pending) "待保存" else relative(h.endedAtMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
             }
@@ -833,14 +596,17 @@ private fun HistoryRow(h: HistoryItem, saving: Boolean, pending: Boolean, onOpen
 // ===================== 我的 =====================
 
 @Composable
-private fun ProfileScreen(core: Core) {
+private fun ProfileScreen(core: Core, navigate: (Int) -> Unit) {
     val identity by core.identity.collectAsState()
     val addresses by core.addresses.collectAsState()
-    val b64 = remember { core.qrBase64() }
-    val bmp = remember(b64) {
-        b64?.let {
-            val bytes = Base64.decode(it, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    var enlarged by rememberSaveable { mutableStateOf(false) }
+    val image by produceState<android.graphics.Bitmap?>(null, identity, addresses) {
+        value = null
+        value = withContext(Dispatchers.Default) {
+            core.qrBase64()?.let {
+                val bytes = Base64.decode(it, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
         }
     }
 
@@ -850,19 +616,21 @@ private fun ProfileScreen(core: Core) {
             .padding(horizontal = 24.dp),
     ) {
         Spacer(Modifier.height(8.dp))
-        Text("我的", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BackToRadar { navigate(0) }
+            Text("我的设备", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            IconButton({ navigate(3) }) { Icon(Icons.Default.Settings, "设置") }
+        }
+        Spacer(Modifier.height(20.dp))
         Text(
             identity?.name ?: "未命名",
-            style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(6.dp).clip(CircleShape).background(Green))
-            Spacer(Modifier.width(8.dp))
             Text(
-                "可被发现 · ${platform(identity?.platform ?: "android")} · 端口 52225",
+                "${platform(identity?.platform ?: "android")} · 端口 ${core.port}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -873,27 +641,38 @@ private fun ProfileScreen(core: Core) {
                 Modifier.size(300.dp).clip(CircleShape)
                     .background(Brush.radialGradient(listOf(MaterialTheme.colorScheme.primary.copy(alpha = 0.20f), Color.Transparent))),
             )
-            if (bmp != null) {
+            image?.let { bmp ->
+                val painter = remember(bmp) { BitmapPainter(bmp.asImageBitmap(), filterQuality = FilterQuality.None) }
+                if (enlarged) {
+                    Dialog(onDismissRequest = { enlarged = false }) {
+                        Surface(onClick = { enlarged = false }, shape = RoundedCornerShape(24.dp), color = Color.White) {
+                            Image(painter, "点按缩小二维码", Modifier.padding(16.dp).size(360.dp))
+                        }
+                    }
+                }
                 Surface(
-                    shape = RoundedCornerShape(30.dp), color = Color.White,
+                    onClick = { enlarged = true }, shape = RoundedCornerShape(30.dp), color = Color.White,
                     shadowElevation = 16.dp,
                 ) {
                     Image(
-                        BitmapPainter(bmp.asImageBitmap(), filterQuality = FilterQuality.None),
-                        contentDescription = null,
+                        painter, contentDescription = "放大设备二维码",
                         modifier = Modifier.padding(14.dp).size(196.dp),
                     )
                 }
             }
         }
         Text(
-            "让对方在 SendSent 里扫码连接",
+            "点按放大，让对方用 SendSent 扫码连接",
             Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         SectionLabel("本机地址")
+        if (addresses.isEmpty()) {
+            Text("未发现可用的局域网地址", style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         addresses.forEach { a -> InfoValue("${a.ip}:52225", mono = true, trailing = a.iface) }
         SectionLabel("关于")
         InfoPair("设备 ID", (identity?.deviceId ?: "—").take(17))
@@ -934,7 +713,10 @@ private fun InfoPair(label: String, value: String) {
 // ===================== 设置 =====================
 
 @Composable
-private fun SettingsScreen(core: Core, theme: String, onTheme: (String) -> Unit) {
+private fun SettingsScreen(core: Core, theme: String, navigate: (Int) -> Unit, onTheme: (String) -> Unit) {
+    val prefs = LocalContext.current.getSharedPreferences("sendsent_ui", Context.MODE_PRIVATE)
+    var secure by remember { mutableStateOf(prefs.getBoolean("secure", false)) }
+    var verify by remember { mutableStateOf(prefs.getBoolean("verify", false)) }
     val identity by core.identity.collectAsState()
     val name = identity?.name ?: ""
     var showRename by remember { mutableStateOf(false) }
@@ -951,6 +733,7 @@ private fun SettingsScreen(core: Core, theme: String, onTheme: (String) -> Unit)
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
+            navigationIcon = { BackToRadar { navigate(0) } },
             title = { Text("设置", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold) },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
         )
@@ -962,6 +745,8 @@ private fun SettingsScreen(core: Core, theme: String, onTheme: (String) -> Unit)
             GroupLabel("本机")
             GroupCard {
                 ClickRow("显示名称", name) { showRename = true }
+                RowDivider()
+                ClickRow("我的二维码", "") { navigate(2) }
                 RowDivider()
                 ClickRow("端口", "52225", null)
             }
@@ -1005,6 +790,10 @@ private fun SettingsScreen(core: Core, theme: String, onTheme: (String) -> Unit)
                 if (folder != null) {
                     TextButton({ core.chooseFolder(null) }, Modifier.padding(horizontal = 10.dp)) { Text("恢复默认保存位置") }
                 }
+                RowDivider()
+                SwitchRow("加密传输", secure) { secure = it; prefs.edit().putBoolean("secure", it).apply() }
+                RowDivider()
+                SwitchRow("SHA-256 校验", verify) { verify = it; prefs.edit().putBoolean("verify", it).apply() }
                 RowDivider()
                 Stepper("并发连接数", conns, 1, "", 1, 32) { conns = it; persist() }
                 RowDivider()
@@ -1095,7 +884,7 @@ private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, Modifier.weight(1f))
-        MiniSwitch(checked)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
@@ -1178,124 +967,96 @@ private fun FileList(files: List<FileInfo>, onOpen: ((FileInfo) -> Unit)? = null
 }
 
 @Composable
-private fun ActiveBanner(p: Progress, onOpen: () -> Unit) {
+internal fun ActiveBanner(p: Progress, onOpen: () -> Unit) {
     Surface(
         onClick = onOpen, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.primaryContainer,
-    ) { ProgressContent(p, true) }
+    ) {
+        val animated = animateFloatAsState(p.fraction, tween(140, easing = LinearEasing), label = "summary")
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (p.waiting) CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 3.dp)
+            else CircularProgressIndicator(progress = { animated.value }, modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
+            Spacer(Modifier.width(12.dp))
+            Text("${p.title} · ${p.peerName}", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleSmall)
+            if (!p.waiting) Text("${(p.fraction * 100).toInt()}%", fontWeight = FontWeight.SemiBold)
+            Icon(Icons.Default.ChevronRight, "查看传输")
+        }
+    }
 }
 
 @Composable
 private fun ActiveRow(p: Progress) {
     var expanded by rememberSaveable(p.sessionId) { mutableStateOf(false) }
+    val angle by animateFloatAsState(if (expanded) 180f else 0f, tween(200), label = "details")
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val accent = if (p.receiving) {
+        if (dark) Color(0xFF60E4C5) else Color(0xFF006C59)
+    } else MaterialTheme.colorScheme.primary
+    val animated = animateFloatAsState(p.fraction, tween(140, easing = LinearEasing), label = "bytes")
     Surface(
-        onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerLow,
+        onClick = { expanded = !expanded },
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+            .semantics { stateDescription = if (expanded) "已展开" else "已收起" },
+        shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
-        Column {
-            ProgressContent(p, false)
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                val seconds = (p.bytesTotal - p.bytesDone) / p.speedBps.coerceAtLeast(1)
-                val eta = if (p.speedBps > 0 && seconds > 0) " · 约剩 " +
-                    (if (seconds >= 60) (seconds / 60).toString() + " 分钟" else seconds.toString() + " 秒") else ""
-                Text(if (!expanded) "任务详情" else if (p.state == "connecting") "正在建立连接并准备文件" else (if (p.receiving) "接收" else "发送") +
-                    " · 共 " + p.filesTotal + " 个文件" + eta, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
+        Column(Modifier.background(Brush.linearGradient(listOf(accent.copy(alpha = 0.14f), Color.Transparent)))
+            .padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(44.dp).background(accent.copy(alpha = 0.15f), CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(if (p.receiving) Icons.Default.ArrowDownward else Icons.Default.ArrowUpward,
+                        null, tint = accent)
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(p.title, style = MaterialTheme.typography.labelLarge, color = accent)
+                    Text(p.peerName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (p.waiting) CircularProgressIndicator(Modifier.size(24.dp), color = accent, strokeWidth = 2.dp)
+                else Text("${(p.fraction * 100).toInt()}%", style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold, color = accent)
+            }
+            Spacer(Modifier.height(14.dp))
+            if (!p.waiting) {
+                LinearProgressIndicator(progress = { animated.value }, modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape),
+                    color = accent, trackColor = accent.copy(alpha = 0.16f))
+                Spacer(Modifier.height(10.dp))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val summary = when {
+                    p.state == "connecting" -> "正在建立连接"
+                    p.waiting -> "${p.filesTotal} 个文件 · ${size(p.bytesTotal)}"
+                    else -> "${size(p.bytesDone)} / ${size(p.bytesTotal)}"
+                }
+                Text(summary, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                Text(if (p.speedBps > 0) "${size(p.speedBps)}/s" else "任务详情",
+                    style = MaterialTheme.typography.labelLarge)
+                Icon(Icons.Default.ExpandMore, if (expanded) "收起" else "展开",
+                    Modifier.padding(start = 4.dp).graphicsLayer { rotationZ = angle })
+            }
+            AnimatedVisibility(expanded) {
+                Column {
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp), color = accent.copy(alpha = 0.2f))
+                    Row {
+                        Text(when {
+                            p.state == "connecting" -> "正在准备文件"
+                            p.waiting -> "对方接受后开始发送"
+                            else -> "文件进度  ${p.filesDone} / ${p.filesTotal}"
+                        }, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        if (!p.waiting && p.speedBps > 0 && p.bytesTotal > p.bytesDone) {
+                            val seconds = ((p.bytesTotal - p.bytesDone) / p.speedBps).coerceAtLeast(1)
+                            Text(if (seconds >= 60) "约剩 ${seconds / 60} 分钟" else "约剩 $seconds 秒",
+                                style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
             }
         }
     }
 }
 
-@Composable
-private fun ProgressContent(p: Progress, link: Boolean) {
-    val animated by animateFloatAsState(p.fraction, label = "progress")
-    val waiting = p.state == "connecting" || p.state == "awaiting_accept"
-    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (waiting) CircularProgressIndicator(Modifier.size(40.dp), strokeWidth = 3.dp)
-        else CircularProgressIndicator(
-            progress = { animated }, modifier = Modifier.size(40.dp), strokeWidth = 4.dp,
-            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-        )
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text("${p.title} · ${p.peerName}", maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            if (p.state != "connecting") {
-                val bytes = if (waiting) "${p.filesTotal} 个文件 · ${size(p.bytesTotal)}"
-                    else "${size(p.bytesDone)} / ${size(p.bytesTotal)}"
-                val speed = if (p.speedBps > 0) " · ${size(p.speedBps)}/s" else ""
-                Text(bytes + speed, style = MaterialTheme.typography.bodySmall)
-            }
-        }
-        if (!waiting) Text("${(p.fraction * 100).toInt()}%", fontWeight = FontWeight.SemiBold)
-        if (link) Icon(Icons.Default.ChevronRight, "查看传输")
-    }
-}
-
-@Composable
-private fun ToggleChip(label: String, checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier.toggleable(checked, role = Role.Switch, onValueChange = onChange),
-        shape = RoundedCornerShape(12.dp),
-        color = if (checked) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-    ) {
-        Row(Modifier.heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-            MiniSwitch(checked)
-        }
-    }
-}
-
-@Composable
-private fun MiniSwitch(checked: Boolean) {
-    Box(
-        Modifier
-            .size(width = 40.dp, height = 24.dp)
-            .clip(CircleShape)
-            .background(if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
-        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
-    ) {
-        Box(
-            Modifier.padding(3.dp).size(18.dp).clip(CircleShape).background(Color.White),
-        )
-    }
-}
-
-@Composable
-private fun Avatar(p: Peer, size: Int, showBadge: Boolean = true) {
-    val c = platformColor(p.platform)
-    Box(Modifier.size(size.dp)) {
-        Box(
-            Modifier.fillMaxSize().clip(RoundedCornerShape((size / 4).dp))
-                .background(Brush.linearGradient(listOf(c, c.copy(alpha = 0.72f)))),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                p.name.take(1).uppercase(),
-                color = Color.White, fontWeight = FontWeight.SemiBold,
-                style = if (size >= 56) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
-            )
-        }
-        if (showBadge && size >= 28) {
-            Box(
-                Modifier.align(Alignment.BottomStart)
-                    .offset(x = (-(size * 0.06f)).dp, y = (size * 0.06f).dp)
-                    .size((size * 0.42f).dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surface),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(platformIcon(p.platform), null, Modifier.size((size * 0.22f).dp), tint = c)
-            }
-        }
-        Box(
-            Modifier.align(Alignment.BottomEnd)
-                .offset(x = (size * 0.04f).dp, y = (size * 0.04f).dp)
-                .size((size * 0.26f).dp).clip(CircleShape).background(Green),
-        )
-    }
-}
+private val Progress.waiting get() = state == "connecting" || state == "awaiting_accept"
 
 @Composable
 private fun Empty(text: String) {
@@ -1313,7 +1074,7 @@ private fun Empty(text: String) {
 }
 
 @Composable
-private fun AddDeviceSheet(core: Core, onClose: () -> Unit) {
+internal fun AddDeviceSheet(core: Core, onClose: () -> Unit) {
     var addr by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     fun submit(text: String) {
@@ -1433,24 +1194,6 @@ private fun fileTint(e: String): Pair<Color, Color> = when (e) {
     "pdf" -> Color(0xFFFF3B30).copy(alpha = 0.16f) to Color(0xFFE0352B)
     "zip", "rar", "7z", "tar", "gz" -> Color(0xFFFF9500).copy(alpha = 0.16f) to Color(0xFFCC7A00)
     else -> Color(0xFF8E8E93).copy(alpha = 0.16f) to Color(0xFF6C6C70)
-}
-
-private fun platformColor(p: String): Color = when (p) {
-    "ios" -> Color(0xFF0A84FF)
-    "android" -> Color(0xFF34C759)
-    "windows" -> Color(0xFF0078D4)
-    "linux" -> Color(0xFFFF9500)
-    "macos" -> Color(0xFF7C3AED)
-    else -> Color(0xFF8E8E93)
-}
-
-private fun platformIcon(p: String) = when (p) {
-    "ios" -> Icons.Default.Smartphone
-    "macos" -> Icons.Default.Laptop
-    "android" -> Icons.Default.PhoneAndroid
-    "windows" -> Icons.Default.Computer
-    "linux" -> Icons.Default.Terminal
-    else -> Icons.Default.DevicesOther
 }
 
 private fun statusColor(status: String): Color = when (status) {

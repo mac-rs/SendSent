@@ -11,6 +11,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { usePeers } from "./hooks/usePeers";
 import { useTransfer } from "./hooks/useTransfer";
 import { usePlatform } from "./lib/platform";
+import { receiveFolder } from "./components/SaveLocation";
 import { respond } from "./lib/invoke";
 import type { Peer } from "./lib/types";
 import {
@@ -24,7 +25,7 @@ import type { AppTab, ThemePref, PlatformAppProps } from "./platforms";
 const TAB_ORDER: AppTab[] = ["devices", "transfers", "profile", "settings"];
 
 export default function App() {
-  const { request, progress, history, clearHistory, clearRequest } = useTransfer();
+  const { request, progress, history, clearHistory, clearRequest, registerSend } = useTransfer();
   const { platform, layout } = usePlatform();
   const { peers, refreshing, refresh: refreshPeers } = usePeers();
 
@@ -36,7 +37,10 @@ export default function App() {
       : "devices";
   })();
   const [tab, setTab] = useState<AppTab>(initialTab);
-  const [theme, setTheme] = useState<ThemePref>("auto");
+  const [theme, setTheme] = useState<ThemePref>(() => {
+    const preference = localStorage.getItem("sendsent.appearance");
+    return preference === "light" || preference === "dark" ? preference : "auto";
+  });
   const [selected, setSelected] = useState<Peer[]>([]);
   const [prefsOpen, setPrefsOpen] = useState(false);
   const [addSheetOpen, setAddSheetOpen] = useState(false);
@@ -46,6 +50,7 @@ export default function App() {
 
   // ── 主题应用 ──────────────────────────────────────────────
   useEffect(() => {
+    localStorage.setItem("sendsent.appearance", theme);
     const root = document.documentElement;
     if (theme === "auto") root.removeAttribute("data-theme");
     else root.setAttribute("data-theme", theme);
@@ -80,7 +85,7 @@ export default function App() {
 
   // ── 桌面端快捷键套件 ──────────────────────────────────────
   useEffect(() => {
-    if (layout === "mobile") return;
+    if (platform === "android" || platform === "ios") return;
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
@@ -91,7 +96,9 @@ export default function App() {
         e.preventDefault();
         if (prefsOpen) setPrefsOpen(false);
         else if (addSheetOpen) setAddSheetOpen(false);
-        else if (request) { respond(request.session_id, false); clearRequest(); }
+        else if (request && !e.repeat) {
+          respond(request.session_id, false).then(clearRequest).catch(() => showToast("拒绝失败，请重试", "err"));
+        } else setTab("devices");
         return;
       }
       if (key === "1") { e.preventDefault(); setTab("devices"); return; }
@@ -107,7 +114,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [layout, prefsOpen, addSheetOpen, request, onRefreshWithToast, clearRequest]);
+  }, [platform, prefsOpen, addSheetOpen, request, onRefreshWithToast, clearRequest]);
 
   // ── 命令面板列表 ──────────────────────────────────────────
   const commands: CommandItem[] = useMemo(() => [
@@ -151,6 +158,13 @@ export default function App() {
         : [...c, p]
     );
 
+  useEffect(() => {
+    setSelected(cur => {
+      const live = cur.flatMap(p => peers.find(q => q.device_id === p.device_id) ?? []);
+      return live.length === cur.length && live.every((p, i) => p.name === cur[i].name) ? cur : live;
+    });
+  }, [peers]);
+
   const selectOnly = (p: Peer) => setSelected([p]);
   const clearSelection = () => setSelected([]);
 
@@ -170,8 +184,8 @@ export default function App() {
     prefsOpen, setPrefsOpen, addSheetOpen, setAddSheetOpen,
     commands, cmdOpen, setCmdOpen,
     sidebarCollapsed, setSidebarCollapsed,
-    clearHistory, clearRequest,
-    respond,
+    clearHistory, clearRequest, registerSend,
+    respond: (id, accept) => respond(id, accept, accept ? receiveFolder() : undefined),
     toast,
   };
 

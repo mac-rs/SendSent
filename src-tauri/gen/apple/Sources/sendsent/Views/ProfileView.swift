@@ -3,22 +3,32 @@ import UIKit
 
 /// 极简「我的」:大号设备名 + 二维码海报 + 细线信息区。
 struct ProfileView: View {
+    let close: () -> Void
+    let settings: () -> Void
     @EnvironmentObject var core: Core
     @State private var qr: UIImage?
+    @State private var enlarged = false
+    @State private var unavailable = false
 
     private var name: String { core.identity?.name ?? "未命名" }
     private var platform: String { platformLabel(core.identity?.platform ?? "ios") }
 
     var body: some View {
+        NavigationStack {
+            profile.navigationTitle("我的设备")
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) { Button("完成", action: close) }
+                    ToolbarItem(placement: .topBarTrailing) { Button("设置", systemImage: "gearshape", action: settings) }
+                }
+        }
+    }
+
+    private var profile: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("我的").font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary)
-                    Text(name).font(Type.display()).lineLimit(1).minimumScaleFactor(0.7)
+                    Text(name).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.7)
                     HStack(spacing: 8) {
-                        Circle().fill(.green).frame(width: 6, height: 6)
-                        Text("可被发现")
-                        Text("·").foregroundStyle(.tertiary)
                         Text(platform)
                         Text("·").foregroundStyle(.tertiary)
                         Text("端口 \(core.port)")
@@ -50,8 +60,28 @@ struct ProfileView: View {
         }
         .background(AmbientBackground())
         .scrollIndicators(.hidden)
-        .toolbar(.hidden, for: .navigationBar)
-        .task { loadQr() }
+        .task(id: [name] + core.addresses.map(\.ip)) { await loadQr() }
+        .sheet(isPresented: $enlarged) {
+            if let qr {
+                NavigationStack {
+                    Image(uiImage: qr).interpolation(.none).resizable().scaledToFit()
+                        .padding(18).background(.white, in: RoundedRectangle(cornerRadius: 22))
+                        .padding()
+                        .navigationTitle(name)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("完成") { enlarged = false }
+                            }
+                        }
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
+        }
+        .onChange(of: core.requests.first?.id) { _, id in
+            if id != nil { enlarged = false }
+        }
     }
 
     private var qrHero: some View {
@@ -60,13 +90,16 @@ struct ProfileView: View {
                 Circle()
                     .fill(RadialGradient(colors: [Color.indigo.opacity(0.32), .clear],
                                          center: .center, startRadius: 0, endRadius: 180))
-                    .frame(width: 320, height: 320)
+                    .frame(maxWidth: 320, maxHeight: 320).aspectRatio(1, contentMode: .fit)
                 Group {
                     if let qr {
-                        Image(uiImage: qr)
-                            .interpolation(.none)
-                            .resizable()
-                            .scaledToFit()
+                        Button { enlarged = true } label: {
+                            Image(uiImage: qr).interpolation(.none).resizable().scaledToFit()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("放大设备二维码")
+                    } else if unavailable {
+                        Text("二维码不可用").foregroundStyle(.black)
                     } else {
                         ProgressView()
                     }
@@ -77,7 +110,7 @@ struct ProfileView: View {
                 .shadow(color: .black.opacity(0.45), radius: 30, y: 16)
             }
             .frame(maxWidth: .infinity)
-            Text("让对方在 SendSent 里扫码连接")
+            Text("点按放大，让对方用 SendSent 扫码连接")
                 .font(Type.caption()).foregroundStyle(.secondary)
         }
     }
@@ -95,6 +128,7 @@ struct ProfileView: View {
                 .font(mono ? Type.mono(14) : Type.callout())
                 .foregroundStyle(mono ? .primary : .secondary)
                 .lineLimit(1).truncationMode(.middle)
+                .textSelection(.enabled)
             Spacer(minLength: DS.Spacing.sm)
             if !trailing.isEmpty {
                 Text(trailing).font(Type.caption()).foregroundStyle(.tertiary)
@@ -104,8 +138,14 @@ struct ProfileView: View {
         .overlay(alignment: .top) { Color.ssHairline.frame(height: 0.5) }
     }
 
-    private func loadQr() {
-        guard let b64 = core.qrBase64(), let data = Data(base64Encoded: b64) else { return }
-        qr = UIImage(data: data)
+    private func loadQr() async {
+        unavailable = false
+        let data = await Task.detached(priority: .userInitiated) {
+            guard let b64 = try? ffiQr(size: 1024) else { return Data?.none }
+            return Data(base64Encoded: b64)
+        }.value
+        guard !Task.isCancelled else { return }
+        qr = data.flatMap { UIImage(data: $0) }
+        unavailable = qr == nil
     }
 }

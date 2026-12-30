@@ -56,6 +56,14 @@ export function SettingsForm() {
       </div>
 
       <SaveLocation />
+      <div className="field">
+        <div className="field-label">发送选项</div>
+        {[["sendsent.secure", "加密传输"], ["sendsent.verify", "SHA-256 校验"]].map(([key, label]) =>
+          <label key={key} className="ss-check">
+            <input type="checkbox" defaultChecked={localStorage.getItem(key) === "true"}
+              onChange={e => localStorage.setItem(key, String(e.target.checked))}/>{label}
+          </label>)}
+      </div>
 
       <div className="field">
         <label className="field-label">关于</label>

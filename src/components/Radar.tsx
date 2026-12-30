@@ -1,117 +1,80 @@
-import type { Peer } from "../lib/types";
+import { useState, type CSSProperties } from "react";
+import type { Peer, Platform } from "../lib/types";
+import { progressLabel, type ProgressView } from "../hooks/useTransfer";
+import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, DevicesIcon } from "./Icons";
 
-function PlatformGlyph({ platform, size = 9 }: { platform: string; size?: number }) {
-  const common = {
-    width: size, height: size, viewBox: "0 0 24 24",
-    fill: "none", stroke: "currentColor", strokeWidth: 2.4,
-    strokeLinecap: "round" as const, strokeLinejoin: "round" as const,
-  };
-  switch (platform) {
-    case "ios":
-    case "android":
-      return (
-        <svg {...common}>
-          <rect x="7" y="2" width="10" height="20" rx="2.6" />
-          <line x1="11" y1="18.4" x2="13" y2="18.4" />
-        </svg>
-      );
-    case "macos":
-      return (
-        <svg {...common}>
-          <rect x="3" y="4" width="18" height="12" rx="1.8" />
-          <line x1="2" y1="20" x2="22" y2="20" />
-        </svg>
-      );
-    case "windows":
-      return (
-        <svg {...common}>
-          <rect x="3" y="3" width="8" height="8" rx="1" />
-          <rect x="13" y="3" width="8" height="8" rx="1" />
-          <rect x="3" y="13" width="8" height="8" rx="1" />
-          <rect x="13" y="13" width="8" height="8" rx="1" />
-        </svg>
-      );
-    case "linux":
-      return (
-        <svg {...common}>
-          <rect x="3" y="4" width="18" height="16" rx="2" />
-          <polyline points="7 9 10 12 7 15" />
-          <line x1="12" y1="15" x2="17" y2="15" />
-        </svg>
-      );
-    default:
-      return (
-        <svg {...common}>
-          <circle cx="12" cy="12" r="9" />
-        </svg>
-      );
-  }
+const slots = [
+  [], [[50, 30]], [[25, 36], [75, 36]],
+  [[50, 27], [19, 44], [81, 44]],
+  [[28, 26], [72, 26], [17, 46], [83, 46]],
+];
+
+export function Hardware({ platform }: { platform: Platform }) {
+  return platform === "unknown" ? <DevicesIcon size={36} /> :
+    <img className="ss-gadget" draggable={false} alt="" src={"/radar/peer_" + platform + ".png"} />;
 }
 
-function angleFor(index: number, count: number): number {
-  if (count <= 1) return -Math.PI / 2;
-  const start = (-140 * Math.PI) / 180;
-  const end = (-40 * Math.PI) / 180;
-  if (count <= 4) return start + ((end - start) * index) / (count - 1);
-  return -Math.PI / 2 + (2 * Math.PI * index) / count;
-}
-
-export function Radar({
-  peers,
-  meName,
-  selectedId,
-  onSelect,
-  onDeselect,
-}: {
+interface RadarProps {
   peers: Peer[];
-  meName: string;
-  selectedId?: string;
-  onSelect: (p: Peer) => void;
-  onDeselect: () => void;
-}) {
-  const radius = 33; // % of container
-  return (
-    <div className="radar" onClick={onDeselect} role="presentation">
-      <div className="radar-rings" aria-hidden>
-        <span className="ring r1" />
-        <span className="ring r2" />
-        <span className="ring r3" />
-        <span className="radar-sweep" />
-        <span className="radar-pulse" />
-      </div>
+  selected: Peer[];
+  me: string;
+  platform: Platform;
+  progress: ProgressView[];
+  hovering: string | null;
+  toggle: (peer: Peer) => void;
+  showProfile: () => void;
+  showTransfers: () => void;
+  add: () => void;
+}
 
-      <div className="radar-me" style={{ left: "50%", top: "44%" }}>
-        <div className="radar-me-avatar">{(meName.trim()[0] ?? "我").toUpperCase()}</div>
-        <span className="radar-pill">我 · 本机</span>
-      </div>
-
-      {peers.map((p, i) => {
-        const a = angleFor(i, peers.length);
-        const x = 50 + Math.cos(a) * radius;
-        const y = 44 + Math.sin(a) * radius;
-        const sel = selectedId === p.device_id;
-        return (
-          <button
-            key={p.device_id}
-            className={`radar-node${sel ? " selected" : ""}`}
-            style={{ left: `${x}%`, top: `${y}%` }}
-            onClick={(e) => {
-              e.stopPropagation();
-              onSelect(p);
-            }}
-            title={`${p.name} · ${p.platform}`}
-          >
-            <span className={`radar-avatar ${p.platform}`}>
-              {p.name.slice(0, 1).toUpperCase()}
-              <span className="radar-badge">
-                <PlatformGlyph platform={p.platform} />
-              </span>
-              <span className="radar-online" />
-            </span>
-            <span className="radar-name">{p.name}</span>
-          </button>
-        );
-      })}
+export function Radar({ peers, selected, me, platform, progress, hovering, toggle, showProfile, showTransfers, add }: RadarProps) {
+  const [page, setPage] = useState(0);
+  const pages = Math.ceil(peers.length / 4);
+  const current = Math.max(0, Math.min(page, pages - 1));
+  const visible = peers.slice(current * 4, current * 4 + 4);
+  return <>
+    <div className="ss-rings" aria-hidden="true">
+      {[24, 44, 64, 84, 104].map(width => <i key={width} style={{ width: width + "%" }} />)}
+      <span className="ss-sweep" />
     </div>
-  );
+    <div className="ss-land" />
+    <div className="ss-hint">
+      {pages > 1 && <button aria-label="上一组设备" disabled={!current} onClick={() => setPage(current - 1)}><ChevronLeftIcon /></button>}
+      {!peers.length ? "正在搜索同一局域网内的设备…" :
+        selected.length ? "已选 " + selected.length + " 台设备" : "选择一台或多台设备"}
+      {pages > 1 && <><span>{current + 1} / {pages}</span>
+        <button aria-label="下一组设备" disabled={current + 1 >= pages} onClick={() => setPage(current + 1)}><ChevronRightIcon /></button></>}
+    </div>
+    {!peers.length && <button className="ss-missing" onClick={add}>找不到设备？</button>}
+    {visible.map((peer, i) => {
+      const [x, y] = slots[visible.length][i];
+      const selectedHere = selected.some(p => p.device_id === peer.device_id);
+      const sessions = progress.filter(p => p.peerID === peer.device_id);
+      const active = sessions.filter(p => !p.done);
+      const p = active[0] ?? sessions[sessions.length - 1];
+      const pct = p?.bytes_total ? Math.min(100, Math.floor(100 * p.bytes_done / p.bytes_total)) : 0;
+      const moving = p && !p.done && p.state === "transferring";
+      const style = { "--x": "calc(50% + clamp(-238px, " + (x - 50) + "%, 238px))",
+        "--y": y + "%", "--pct": pct + "%" } as CSSProperties;
+      return <div key={peer.device_id} style={style}>
+        {moving && <i className={"ss-packet " + p.direction} />}
+        <button className={"ss-target" + (hovering === peer.device_id ? " over" : "")}
+          data-peer={peer.device_id} aria-pressed={selectedHere} title={peer.name}
+          onClick={() => active.length ? showTransfers() : toggle(peer)}>
+          <span className="ss-orb">
+            <Hardware platform={peer.platform} />
+            {p && !p.done && <i className={moving ? "ss-meter" : "ss-meter waiting"} />}
+            {(selectedHere || (p?.done && !p.error)) && <b><CheckIcon size={14} /></b>}
+          </span>
+          <span className="ss-caption">{peer.name}</span>
+          {p && <small className={p.error ? "failed" : ""}>{active.length > 1 ? active.length + " 项传输" :
+            moving ? (p.direction === "recv" ? "接收 " : "发送 ") + pct + "%" : progressLabel(p)}</small>}
+        </button>
+      </div>;
+    })}
+    <button className="ss-self" onClick={showProfile} title="本机与二维码">
+      <Hardware platform={platform} />
+      <span className="ss-caption">{me}</span>
+    </button>
+  </>;
 }

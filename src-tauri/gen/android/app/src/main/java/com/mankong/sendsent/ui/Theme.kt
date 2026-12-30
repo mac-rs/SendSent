@@ -8,7 +8,7 @@ object ThemePrefs {
     private const val KEY = "theme"
 
     fun get(ctx: Context): String =
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY, "dark") ?: "dark"
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY, "system") ?: "system"
 
     fun set(ctx: Context, value: String) {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY, value).apply()

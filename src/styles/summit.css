@@ -1,0 +1,192 @@
+/* Desktop discovery surface. Window controls belong to the native frame. */
+#root .app.desktop.summit {
+  --sky: #b6dcff; --mist: #f0f8ff; --beam: #2586e8; --blue: #076dec;
+  --round: 11px; --halo: #ffffffa8; --art: 1; --ink: #102039;
+  display: flex; height: 100%; min-width: 0; overflow: hidden;
+  color: var(--text); background: var(--bg);
+}
+#root .app.summit.windows {
+  --round: 5px; --sky: #c4dcff; --mist: #f4f6ff; --blue: #0067ba; --beam: #336fc9;
+  flex-direction: row-reverse;
+}
+#root .app.summit.linux {
+  --sky: #ffdbbf; --mist: #fff6e7; --beam: #c06832; --ink: #32232a;
+  --blue: #2369c6; --round: 20px;
+}
+#root .app.summit [class^="ss-"] button,
+#root .app.summit button[class^="ss-"] {
+  cursor: pointer; font-family: inherit;
+}
+.summit .ss-pane { position: relative; isolation: isolate; flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+.summit .ss-sky { background: linear-gradient(178deg, var(--sky) -6%, var(--mist) 56%, var(--sky)); color: var(--ink); }
+.summit .ss-head, .summit .ss-tools, .summit .ss-options, .summit .ss-switch,
+.summit .ss-identity, .summit .ss-dock, .summit .ss-now { display: flex; align-items: center; gap: 10px; }
+.summit .ss-head { padding: 9px 15px; min-height: 54px; position: relative; z-index: 2; }
+.summit .ss-head strong { font-size: 17px; letter-spacing: -.4px; }
+.summit .ss-head img { border-radius: 7px; }
+.summit .ss-tools { margin-left: auto; gap: 6px; }
+.summit .ss-tool, .summit .ss-hint button {
+  border: none; display: inline-grid; place-items: center; color: inherit;
+  background: var(--halo); width: 34px; height: 34px; border-radius: var(--round);
+}
+.summit.macos .ss-tool { border-radius: 50%; }
+.summit.linux .ss-head { background: var(--bg); color: var(--text); border-bottom: 1px solid var(--border); }
+.summit.linux .ss-head .ss-switch { position: absolute; left: 50%; transform: translateX(-50%); }
+.summit .ss-tool:hover, .summit .ss-hint button:hover { background: var(--surface-3); }
+.summit button:disabled { opacity: .5; cursor: default; }
+.summit .ss-tool.ss-compact { display: none; }
+.summit.ss-collapsed .ss-tool.ss-compact { display: inline-grid; }
+.summit.macos.ss-collapsed .ss-head { padding-left: 92px; }
+.summit .ss-side {
+  width: clamp(212px, 28vw, 264px); min-height: 0; padding: 14px;
+  background: var(--bg-elevated); display: flex; flex-direction: column; gap: 8px;
+  border-inline-end: 1px solid var(--border);
+}
+.summit.windows .ss-side { border-inline-end: 0; border-inline-start: 1px solid var(--border); padding-top: 20px; }
+.summit .ss-handle { min-height: 36px; }
+.summit .ss-side button:not(.ss-tool) {
+  display: flex; align-items: center; text-align: left; gap: 10px; padding: 11px 8px;
+  font-size: 13px; color: inherit; border-radius: var(--round); border: 0; background: none; width: 100%; min-width: 0;
+}
+.summit .ss-side button:not(.ss-tool):hover { background: var(--surface-hover); }
+.summit .ss-side button.ss-log-title { font-size: 15px; font-weight: 620; justify-content: space-between; }
+.summit .ss-side button.ss-connect { color: var(--text-2); }
+.summit .ss-recent { flex: 1; overflow-y: auto; min-height: 0; }
+.summit .ss-empty { color: var(--text-2); display: grid; justify-items: center; gap: 8px; padding: 24px 0; font-size: 12px; }
+.summit .ss-identity { gap: 0; }
+.summit .ss-identity .ss-tool, .summit .ss-side svg { flex-shrink: 0; color: var(--text-2); }
+.summit .ss-side .ss-gadget { width: 34px; height: 34px; }
+.summit .ss-side span, .summit .ss-files span, .summit .ss-dock>span, .summit .ss-now span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.summit .ss-side span { flex: 1; }
+.summit .ss-side strong, .summit .ss-side small { display: block; overflow: hidden; text-overflow: ellipsis; }
+.summit .ss-side small { margin-top: 4px; font-size: 12px; color: var(--text-2); }
+.summit progress { height: 5px; max-width: 100%; accent-color: var(--blue); }
+.summit .ss-page { flex: 1; overflow: auto; padding: 18px max(22px, (100% - 690px)/2) 44px; }
+.summit .ss-options { justify-content: space-between; margin-bottom: 22px; }
+.summit .ss-page select { color: inherit; background: var(--bg); border: 1px solid var(--border-strong); padding: 7px 9px; border-radius: var(--round); }
+.summit .ss-switch { background: var(--surface-active); padding: 3px; gap: 1px; border-radius: var(--round); }
+.summit .ss-switch button { padding: 6px 14px; color: inherit; background: transparent; border: none; font-size: 13px; border-radius: calc(var(--round) - 2px); }
+.summit .ss-switch button[aria-pressed=true] { background: var(--surface-3); font-weight: 600; box-shadow: 0 1px 4px #10274316; }
+.summit .ss-check { display: inline-flex; gap: 6px; align-items: center; margin: 6px 16px 0 0; font-size: 13px; }
+.summit .field-row + .field-row { margin-top: 9px; }
+.summit .field-row input { min-width: 0; }
+.summit .profile { text-align: center; }
+.summit .profile-qr-wrap, .summit .profile-section { margin: 18px 0 8px; }
+.summit .profile-row { display: flex; justify-content: space-between; padding: 9px; }
+.summit .profile-status { display: flex; gap: 6px; justify-content: center; }
+
+/* Radar tracks stay centered on this device. Peer coordinates are layout slots. */
+.summit .ss-land { position: absolute; inset: 0; z-index: -1; pointer-events: none; background: url(/radar/alpine.png) center/100% 100%; opacity: var(--art); }
+.summit.linux .ss-land { background-image: url(/radar/sunset.png); }
+.summit .ss-rings {
+  position: absolute; top: 58%; left: 50%; transform: translate(-50%, -50%);
+  width: min(120%, 118vh); aspect-ratio: 1; z-index: -2; pointer-events: none;
+}
+.summit .ss-rings i {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); aspect-ratio: 1;
+  border: 1px solid var(--beam); border-radius: 50%; opacity: .2;
+  box-shadow: 0 -2px 0 #ffffffbb;
+}
+.summit .ss-sweep {
+  position: absolute; inset: 0; border-radius: 50%; opacity: .14;
+  background: conic-gradient(transparent 290deg, var(--beam) 359deg, transparent);
+  animation: ss-spin 12s linear infinite;
+}
+@keyframes ss-spin { to { transform: rotate(360deg); } }
+.summit .ss-hint, .summit .ss-missing {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  position: absolute; top: 12%; left: 50%; transform: translate(-50%, -50%); color: var(--text-2);
+  font-size: 13px; line-height: 20px; white-space: nowrap;
+}
+.summit .ss-hint button { width: 26px; height: 26px; }
+.summit .ss-missing { top: 32%; background: var(--halo); padding: 8px 14px; border-radius: var(--round); border: none; }
+.summit .ss-target, .summit .ss-self {
+  position: absolute; top: var(--y); left: var(--x); transform: translate(-50%, -50%);
+  width: min(142px, 32%); display: grid; justify-items: center; border: none; background: none;
+  font-size: 13px; color: inherit; font-weight: 570; padding: 0;
+}
+.summit .ss-target { height: clamp(68px, 13vh, 86px); }
+.summit .ss-self, .summit .ss-orb {
+  aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; background: var(--halo);
+  box-shadow: 0 8px 23px #15314717, inset 0 0 0 1px #ffffff8c;
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+}
+.summit .ss-orb { position: relative; width: clamp(68px, 13vh, 86px); transition: transform .22s, box-shadow .22s; }
+.summit .ss-gadget { width: 81%; height: 81%; object-fit: contain; filter: drop-shadow(0 4px 3px #14294029); }
+.summit .ss-self { top: 58%; left: 50%; width: 66px; background: var(--surface-3); box-shadow: 0 0 0 7px var(--halo), 0 8px 28px #0e477d29; }
+.summit .ss-caption, .summit .ss-target small {
+  position: absolute; margin-top: 7px; top: 100%; max-width: 100%; line-height: 19px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.summit .ss-target small { margin-top: 27px; background: var(--surface-3); padding: 0 7px; border-radius: 12px; color: var(--accent); font-size: 12px; }
+.summit .ss-target small.failed { color: var(--danger); }
+.summit .ss-self .ss-caption { margin-top: 14px; background: var(--bg-elevated); font-size: 14px; max-width: 235px; padding: 4px 11px; border-radius: 22px; }
+.summit .ss-self .ss-caption::before { content: ""; display: inline-block; height: 8px; width: 8px; background: #13b882; border-radius: 50%; margin-right: 6px; }
+.summit .ss-target:hover .ss-orb, .summit .ss-target.over .ss-orb, .summit .ss-target[aria-pressed=true] .ss-orb {
+  transform: translateY(-3px) scale(1.04); box-shadow: 0 9px 18px #132a4e25, 0 0 0 2px var(--blue);
+}
+.summit .ss-orb b { position: absolute; right: 0; bottom: 0; display: grid; place-items: center; border-radius: 50%; width: 24px; height: 24px; background: var(--blue); color: white; border: 2px solid white; }
+.summit .ss-meter { position: absolute; inset: -3px; border-radius: 50%; background: conic-gradient(var(--blue) var(--pct), transparent 0); mask: radial-gradient(closest-side, transparent 91%, black 93%); -webkit-mask: radial-gradient(closest-side, transparent 91%, black 93%); }
+.summit .ss-meter.waiting { --pct: 24%; animation: ss-spin 1.2s linear infinite; }
+.summit .ss-packet { position: absolute; width: 7px; height: 7px; border-radius: 50%; background: var(--beam); box-shadow: 0 0 0 5px #4495ff29; animation: ss-travel 1.7s ease-in-out infinite; pointer-events: none; }
+.summit .ss-packet.recv { animation-direction: reverse; }
+@keyframes ss-travel {
+  0%, 12% { top: 58%; left: 50%; opacity: 0; }
+  33%, 62% { opacity: 1; }
+  90%, 100% { top: var(--y); left: var(--x); opacity: 0; }
+}
+
+.summit .ss-feet { position: absolute; bottom: 24px; left: 14px; right: 14px; display: flex; flex-direction: column; gap: 8px; align-items: center; }
+.summit .ss-dock, .summit .ss-now, .summit .ss-message {
+  display: flex; gap: 10px; align-items: center; background: var(--bg-elevated); border-radius: calc(var(--round) + 6px);
+  color: var(--text); box-shadow: 0 6px 18px #071d4129; padding: 6px 6px 6px 16px; max-width: 100%; border: 1px solid var(--glass-border);
+  backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); font-size: 13px;
+}
+.summit .ss-now, .summit .ss-message { padding: 14px 18px; }
+.summit .ss-primary, .summit .ss-files { display: flex; align-items: center; gap: 7px; font-size: 14px; border: none; border-radius: var(--round); padding: 10px 16px; }
+.summit .ss-primary { background: var(--blue); color: white; font-weight: 600; flex: none; }
+.summit .ss-primary:not(:disabled):hover { filter: brightness(1.1); }
+.summit .ss-files { min-width: 0; padding-inline: 0; background: transparent; color: inherit; }
+.summit .ss-message { color: var(--danger); }
+.ss-incoming .ss-manifest { padding: 0; margin: 0; list-style: none; max-height: 26vh; overflow-y: auto; }
+.ss-incoming .ss-manifest li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 4px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.ss-incoming .ss-manifest span { overflow-wrap: anywhere; }
+.ss-incoming .ss-manifest small { white-space: nowrap; color: var(--text-2); }
+.ss-incoming {
+  width: min(385px, 92vw); padding: 22px; border: 1px solid var(--border);
+  color: var(--text); background: var(--bg); border-radius: var(--round, 18px);
+  box-shadow: 0 20px 60px #00132640;
+}
+.ss-incoming[open] { animation: fadeIn .2s ease-out; }
+.ss-incoming::backdrop { background: #091b324a; backdrop-filter: blur(5px); }
+.ss-incoming-person { display: flex; align-items: center; gap: 14px; font-size: 13px; line-height: 1.5; }
+.ss-incoming-person strong { display: block; font-size: 18px; overflow-wrap: anywhere; }
+.ss-incoming-person .ss-gadget { width: 50px; height: 50px; flex: none; }
+.ss-incoming h3 { margin: 20px 0 9px; font-size: 15px; }
+.ss-incoming .ss-manifest li { align-items: center; }
+.ss-incoming .ss-manifest li svg { flex: none; }
+.ss-incoming .ss-manifest span { flex: 1; }
+.ss-incoming [role=alert] { color: var(--danger); }
+.ss-incoming .modal-actions { display: flex; gap: 10px; margin-top: 18px; }
+.ss-incoming .modal-actions button { flex: 1; justify-content: center; min-height: 38px; }
+@media (max-width: 680px) {
+  .summit .ss-side { display: none; }
+  .summit .ss-tool.ss-compact { display: inline-grid; }
+  .summit.macos .ss-head { padding-left: 91px; }
+  .summit .ss-tools { gap: 3px; }
+  .summit.linux .ss-head strong { display: none; }
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme=light]) #root .app.desktop.summit {
+    --sky: #102744; --mist: #244668; --ink: #f4f8ff; --beam: #7ddaff; --art: .53; --halo: #213d5ebe;
+  }
+}
+:root[data-theme=dark] #root .app.desktop.summit {
+  --sky: #102744; --mist: #244668; --ink: #f4f8ff; --beam: #7ddaff; --art: .53; --halo: #213d5ebe;
+}
+@media (prefers-reduced-motion: reduce) {
+  .summit .ss-sweep, .summit .ss-packet, .summit .ss-meter { animation: none; }
+  .summit .ss-packet { display: none; }
+  .ss-incoming[open] { animation: none; }
+  .summit .ss-orb { transition: none; }
+}

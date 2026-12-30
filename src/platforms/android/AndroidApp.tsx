@@ -114,7 +114,7 @@ export function AndroidApp(props: PlatformAppProps) {
         {tab === "devices" && (
           <>
             <PeerList peers={peers} selected={selected} onToggle={togglePeer} />
-            {selected.length > 0 && <FilePicker peers={selected} />}
+            {selected.length > 0 && <FilePicker registerSend={props.registerSend} peers={selected} />}
           </>
         )}
         {tab === "transfers" && (

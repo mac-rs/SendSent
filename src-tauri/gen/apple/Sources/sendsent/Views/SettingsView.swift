@@ -2,8 +2,12 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SettingsView: View {
+    let close: () -> Void
+    let profile: () -> Void
+    @AppStorage("sendSecure") private var secure = false
+    @AppStorage("sendVerify") private var verify = false
     @EnvironmentObject var core: Core
-    @AppStorage("appTheme") private var themeRaw = AppTheme.dark.rawValue
+    @AppStorage("appTheme") private var themeRaw = AppTheme.system.rawValue
     @State private var name = ""
     @State private var conns = 16
     @State private var chunkKb = 1024
@@ -24,6 +28,7 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                             .onSubmit { core.rename(name) }
                     }
+                    Button("我的二维码", systemImage: "qrcode", action: profile)
                     LabeledContent("端口", value: "\(core.port)")
                 }
 
@@ -51,6 +56,8 @@ struct SettingsView: View {
                     if core.chosenPath != nil {
                         Button("恢复默认保存位置") { try? core.chooseFolder(nil) }
                     }
+                    Toggle("加密传输", isOn: $secure)
+                    Toggle("SHA-256 校验", isOn: $verify)
                     Stepper(value: $conns, in: 1...32) {
                         numRow("并发连接数", "\(conns)")
                     }
@@ -79,6 +86,7 @@ struct SettingsView: View {
             .background(AmbientBackground())
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("设置")
+            .toolbar { ToolbarItem(placement: .topBarLeading) { Button("完成", action: close) } }
             .navigationBarTitleDisplayMode(.large)
             .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
                 do { try core.chooseFolder(result.get()) }

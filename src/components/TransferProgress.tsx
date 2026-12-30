@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { revealItemInDir, openPath } from "@tauri-apps/plugin-opener";
-import type { ProgressView } from "../hooks/useTransfer";
+import { progressLabel, type ProgressView } from "../hooks/useTransfer";
 import type { HistoryRecord } from "../lib/types";
 import { usePlatform } from "../lib/platform";
 import { CheckIcon, XIcon, SendIcon, TrashIcon, ArrowUpIcon, ArrowDownIcon } from "./Icons";
@@ -74,11 +74,7 @@ function TransferRow({ p, compact }: { p: ProgressView; compact?: boolean }) {
   const stateClass = p.done
     ? (p.error ? "failed" : "done")
     : "in-progress";
-  const statusText = p.error
-    ? (p.error === "rejected" ? "已拒绝" : p.error === "cancelled" ? "已取消" : `失败:${p.error}`)
-    : p.done
-      ? "完成"
-      : "传输中";
+  const statusText = progressLabel(p);
   const elapsed = p.ended_at && p.started_at ? p.ended_at - p.started_at : 0;
 
   return (
@@ -93,6 +89,7 @@ function TransferRow({ p, compact }: { p: ProgressView; compact?: boolean }) {
           <ItemNames p={p} />
           <div className="transfer-sub">
             <DirBadge dir={p.direction} />
+            {p.peerName && p.peerName + " · "}
             {p.files_total > 1 && `${p.files_done}/${p.files_total} · `}
             {fmtSize(p.bytes_done)} / {fmtSize(p.bytes_total)}
           </div>

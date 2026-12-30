@@ -5,6 +5,7 @@ struct ReceivingSheet: View {
     let request: TransferRequest
     @EnvironmentObject var core: Core
     @State private var error: String?
+    @State private var ready = false
 
     private func respond(_ accept: Bool) {
         do { try core.respond(id: request.id, accept: accept) }
@@ -25,13 +26,14 @@ struct ReceivingSheet: View {
                     .foregroundStyle(LinearGradient(colors: [.green, .mint], startPoint: .top, endPoint: .bottom))
             }
 
-            VStack(spacing: DS.Spacing.xs) {
+            VStack(spacing: DS.Spacing.sm) {
                 HStack {
                     Label("\(request.manifest.files.count) 项", systemImage: "doc.on.doc")
                         .font(Type.calloutEm())
                     Spacer()
                     Text(prettySize(request.manifest.total_size)).font(Type.calloutEm())
                 }
+                Divider()
                 ScrollView {
                     LazyVStack(spacing: 10) {
                         ForEach(request.manifest.files.indices, id: \.self) { index in
@@ -39,7 +41,7 @@ struct ReceivingSheet: View {
                             HStack {
                                 Image(systemName: file.kind == "Dir" ? "folder" : fileSymbol(file.name))
                                     .font(Type.caption()).foregroundStyle(.tint)
-                                Text(file.rel_path).font(Type.caption())
+                                Text(file.rel_path).font(.subheadline)
                                 Spacer()
                                 Text(file.kind == "Dir" ? "文件夹" : prettySize(file.size))
                                     .font(Type.mono(11)).foregroundStyle(.secondary)
@@ -71,6 +73,12 @@ struct ReceivingSheet: View {
                 .controlSize(.large)
                 .tint(.indigo)
             }
+            .disabled(!ready || core.requests.first?.id != request.id)
+        }
+        .task(id: request.id) {
+            // Avoid applying a double tap to the next request while cards are changing.
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            ready = true
         }
         .padding(.horizontal, DS.Spacing.lg)
         .padding(.vertical, DS.Spacing.lg)

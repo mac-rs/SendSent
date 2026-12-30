@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { sendFiles, pickFilesIos, withBackendKeepAlive } from "../lib/invoke";
-import { registerSendFilenames } from "../hooks/useTransfer";
+import type { PlatformAppProps } from "../platforms/types";
 import { usePlatform } from "../lib/platform";
 import type { Peer } from "../lib/types";
 import { FileIcon, ShieldIcon, HashIcon, SendIcon } from "./Icons";
 
-export function FilePicker({ peers }: { peers: Peer[] }) {
+export function FilePicker({ peers, registerSend }: { peers: Peer[]; registerSend: PlatformAppProps["registerSend"] }) {
   const { platform } = usePlatform();
   const isIos = platform === "ios";
   const [busy, setBusy] = useState(false);
@@ -25,9 +25,9 @@ export function FilePicker({ peers }: { peers: Peer[] }) {
     try {
       for (const p of peers) {
         const sid = await sendFiles(p.device_id, paths, secure, verify);
-        registerSendFilenames(sid, filenames);
+        registerSend(sid, p, filenames);
       }
-      setStatus({ type: "ok", text: "已发送" });
+      setStatus({ type: "ok", text: "已创建传输任务" });
     } catch (e) {
       setStatus({ type: "err", text: "发送失败: " + String(e) });
     } finally {

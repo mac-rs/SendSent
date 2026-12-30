@@ -68,6 +68,7 @@ struct TransferProgress: Decodable, Identifiable {
     }
     var receiving = false
     var peerName = ""
+    var peerID: String?
     var waiting: Bool { state == "connecting" || state == "awaiting_accept" }
     var title: String {
         switch state {

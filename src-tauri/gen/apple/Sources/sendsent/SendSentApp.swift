@@ -3,7 +3,7 @@ import SwiftUI
 @main
 struct SendSentApp: App {
     @StateObject private var core = Core.shared
-    @AppStorage("appTheme") private var themeRaw = AppTheme.dark.rawValue
+    @AppStorage("appTheme") private var themeRaw = AppTheme.system.rawValue
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -35,6 +35,7 @@ func prettySize(_ b: UInt64) -> String {
 
 struct RootView: View {
     @EnvironmentObject var core: Core
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sel = RootView.initialTab
 
     private static var initialTab: Int {
@@ -43,17 +44,25 @@ struct RootView: View {
     }
 
     var body: some View {
-        TabView(selection: $sel) {
-            RadarView { sel = 1 }
-                .tabItem { Label("附近", systemImage: "dot.radiowaves.left.and.right") }.tag(0)
-            TransfersView { sel = 0 }.badge(core.progress.count)
-                .tabItem { Label("传输", systemImage: "arrow.left.arrow.right") }.tag(1)
-            ProfileView()
-                .tabItem { Label("我的", systemImage: "person.crop.circle") }.tag(2)
-            SettingsView()
-                .tabItem { Label("设置", systemImage: "gearshape") }.tag(3)
+        ZStack {
+            RadarView(openTransfers: { sel = 1 }, openProfile: { sel = 2 }, openSettings: { sel = 3 }, foreground: sel == 0)
+                .allowsHitTesting(sel == 0)
+                .accessibilityHidden(sel != 0)
+            if sel != 0 {
+                Group {
+                    switch sel {
+                    case 1: TransfersView { sel = 0 }
+                    case 2: ProfileView(close: { sel = 0 }, settings: { sel = 3 })
+                    default: SettingsView(close: { sel = 0 }, profile: { sel = 2 })
+                    }
+                }
+                .background(Color(uiColor: .systemBackground))
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom))
+            }
         }
-        .tint(.indigo)
+        .animation(reduceMotion ? nil : DS.Anim.snappy, value: sel)
+        .tint(.blue)
+        .sensoryFeedback(.selection, trigger: sel)
         .disabled(!core.requests.isEmpty)
         .accessibilityHidden(!core.requests.isEmpty)
         .overlay(alignment: .top) {
@@ -66,21 +75,25 @@ struct RootView: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
                     .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
                     .padding()
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                     .allowsHitTesting(false)
             }
         }
         .animation(.easeInOut(duration: 0.2), value: core.toast)
         .overlay(alignment: .bottom) {
             if let request = core.requests.first {
-                Color.black.opacity(0.4).ignoresSafeArea()
+                Color.black.opacity(0.32).ignoresSafeArea().transition(.opacity)
                 ReceivingSheet(request: request)
-                    .id(request.id)
                     .frame(maxWidth: 540)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26))
                     .padding(12)
                     .accessibilityAddTraits(.isModal)
+                    .transition(reduceMotion ? .opacity : .asymmetric(
+                        insertion: .move(edge: .bottom).combined(with: .opacity),
+                        removal: .opacity))
+                    .id(request.id)
             }
         }
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : DS.Anim.snappy, value: core.requests.first?.id)
     }
 }

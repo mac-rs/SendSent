@@ -18,7 +18,7 @@ data class Peer(val id: String, val name: String, val platform: String, val addr
 data class Progress(
     val sessionId: String, val bytesDone: Long, val bytesTotal: Long,
     val filesDone: Long, val filesTotal: Long, val speedBps: Long,
-    val state: String, val peerName: String, val receiving: Boolean,
+    val state: String, val peerName: String, val receiving: Boolean, val peerId: String?,
 ) {
     val fraction: Float get() = if (bytesTotal <= 0) {
         if (state == "finalizing") 1f else 0f
@@ -69,6 +69,7 @@ class Core private constructor() {
 
     private val _requests = MutableStateFlow<List<RequestInfo>>(emptyList())
     val requests: StateFlow<List<RequestInfo>> = _requests
+    private val sessionPeers = mutableMapOf<String, String>()
     private val incoming = mutableMapOf<String, String>()
     private val outgoing = mutableMapOf<String, String>()
     private val scope = MainScope()
@@ -152,6 +153,7 @@ class Core private constructor() {
                     if (id in incoming) continue
                     val name = sender?.optString("name") ?: "未知设备"
                     incoming[id] = name
+                    sender?.optString("device_id")?.let { sessionPeers[id] = it }
                     _requests.value += RequestInfo(
                         id, name, parseFiles(manifest?.optJSONArray("files")), manifest?.optLong("total_size") ?: 0,
                     )
@@ -161,12 +163,13 @@ class Core private constructor() {
                     val p = Progress(
                         id, o.optLong("bytes_done"), o.optLong("bytes_total"),
                         o.optLong("files_done"), o.optLong("files_total"), o.optLong("speed_bps"),
-                        o.optString("state"), incoming[id] ?: outgoing[id] ?: "未知设备", id in incoming,
+                        o.optString("state"), incoming[id] ?: outgoing[id] ?: "未知设备", id in incoming, sessionPeers[id],
                     )
                     _progress.value = _progress.value + (id to p)
                 }
                 "Finished" -> {
                     val id = o.getString("session_id")
+                    sessionPeers.remove(id)
                     _progress.value -= id
                     _requests.value = _requests.value.filterNot { it.sessionId == id }
                     val sender = incoming.remove(id)
@@ -212,7 +215,9 @@ class Core private constructor() {
                     val name = peers.value.firstOrNull { it.id == peerId }?.name ?: error("设备已离线，请重新选择")
                     val result = JSONObject(Native.nativeSend(peerId, files, secure, verify) ?: error("无法启动传输"))
                     if (result.has("error")) error(result.getString("error"))
-                    outgoing[result.getString("session_id")] = name
+                    val session = result.getString("session_id")
+                    outgoing[session] = name
+                    sessionPeers[session] = peerId
                 }
             } catch (e: Exception) {
                 flash("发送失败，" + (e.message ?: "请重新选择文件"))

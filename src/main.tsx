@@ -9,6 +9,7 @@ import "./platforms/macos/macos.css";
 import "./platforms/android/android.css";
 import "./platforms/windows/windows.css";
 import "./platforms/linux/linux.css";
+import "./styles/summit.css";
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode><App /></React.StrictMode>,
