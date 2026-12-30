@@ -11,7 +11,6 @@ import org.json.JSONObject
 import java.io.File
 
 class MainActivity : ComponentActivity() {
-    private lateinit var saf: SafPicker
     private var pendingPeerId: String? = null
     private var pendingSecure = false
     private var pendingVerify = false
@@ -20,25 +19,35 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             val peer = pendingPeerId
             if (peer != null && uris.isNotEmpty()) {
-                Core.shared.send(peer, saf.filesJson(uris), pendingSecure, pendingVerify)
+                Core.shared.send(applicationContext, peer, uris, pendingSecure, pendingVerify)
             }
             pendingPeerId = null
         }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("peer", pendingPeerId)
+        outState.putBoolean("secure", pendingSecure)
+        outState.putBoolean("verify", pendingVerify)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        saf = SafPicker(this)
+        pendingPeerId = savedInstanceState?.getString("peer")
+        pendingSecure = savedInstanceState?.getBoolean("secure") ?: false
+        pendingVerify = savedInstanceState?.getBoolean("verify") ?: false
 
         val dataDir = File(filesDir, "sendsent").apply { mkdirs() }
         val saveDir = File(getExternalFilesDir(null) ?: filesDir, "sendsent").apply { mkdirs() }
         val rc = Native.nativeInit(dataDir.absolutePath, saveDir.absolutePath, 52225)
 
         val core = Core.shared
+        core.attachStorage(applicationContext, saveDir)
         if (rc == 0) {
             val identity = runCatching { JSONObject(Native.nativeIdentity()) }.getOrNull()
             val name = identity?.optString("name")?.takeIf { it.isNotEmpty() } ?: "Android"
-            val nsd = NsdBridge(this)
+            val nsd = core.nsd ?: NsdBridge(applicationContext)
             nsd.register(name, identity?.optString("device_id") ?: "", "android", 52225, "")
             nsd.browse()
             core.nsd = nsd

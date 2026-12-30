@@ -102,9 +102,17 @@ impl PeerRegistry {
     pub fn upsert(&mut self, mut p: Peer) -> Option<PeerEvent> {
         p.last_seen_ms = now_ms();
         let id = p.device_id.clone();
-        let existed = self.peers.contains_key(&id);
-        self.peers.insert(id.clone(), p.clone());
-        if existed { None } else { Some(PeerEvent::Found(p)) }
+        // 同一设备的名称或地址变更也需要通知原生列表，单纯刷新时间不触发重绘。
+        if let Some(previous) = self.peers.get_mut(&id)
+            && previous.name == p.name && previous.platform == p.platform
+            && previous.addrs == p.addrs && previous.port == p.port
+            && previous.proto_version == p.proto_version
+        {
+            previous.last_seen_ms = p.last_seen_ms;
+            return None;
+        }
+        self.peers.insert(id, p.clone());
+        Some(PeerEvent::Found(p))
     }
     pub fn remove(&mut self, device_id: &str) -> Option<PeerEvent> {
         if self.peers.remove(device_id).is_some() { Some(PeerEvent::Lost(device_id.to_string())) } else { None }
@@ -141,6 +149,18 @@ mod tests {
         let mut r = PeerRegistry::new();
         assert!(matches!(r.upsert(peer("a")), Some(PeerEvent::Found(_))));
         assert!(r.upsert(peer("a")).is_none());
+        assert_eq!(r.list().len(), 1);
+    }
+    #[test]
+    fn peer_update_keeps_one_entry_and_notifies_on_display_changes() {
+        let mut r = PeerRegistry::new();
+        let mut p = peer("a");
+        r.upsert(p.clone());
+        p.name = "renamed".into();
+        assert!(matches!(r.upsert(p.clone()), Some(PeerEvent::Found(_))));
+        p.addrs = vec!["192.168.1.2:52225".parse().unwrap()];
+        assert!(matches!(r.upsert(p.clone()), Some(PeerEvent::Found(_))));
+        assert!(r.upsert(p).is_none());
         assert_eq!(r.list().len(), 1);
     }
     #[test]

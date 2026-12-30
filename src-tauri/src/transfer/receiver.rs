@@ -223,7 +223,17 @@ pub async fn run_receiver(
         platform: peer_platform(hello.platform), proto_version: hello.proto_ver as u16, addrs: vec![], port: 0, last_seen_ms: 0 };
     let _ = events.send(TransferEvent::Request { session_id, sender: peer, manifest: manifest.clone() });
 
-    let decision = match decision_rx.await { Ok(d) => d, Err(_) => return Ok(()) };
+    // 对方必须等待确认才能继续。若此时断开或取消，移除待处理请求。
+    let decision = tokio::select! {
+        decision = decision_rx => decision.ok(),
+        _ = async { read_ctrl!() } => None,
+    };
+    let Some(decision) = decision else {
+        let _ = events.send(TransferEvent::Finished {
+            session_id, state: FinishedState::Cancelled, error: None,
+        });
+        return Ok(());
+    };
     if !decision.accept {
         write_ctrl!(MsgType::Reject, &postcard::to_stdvec(&Reject { reason: "declined".into() })?);
         let _ = events.send(TransferEvent::Finished { session_id, state: FinishedState::Rejected, error: None });
@@ -343,12 +353,13 @@ pub async fn run_receiver(
         }
     } else { complete };
     let finalize_state = state.clone();
-    let all_ok = tokio::task::spawn_blocking(move || {
-        let ok = verified && finalize_all(&finalize_state, &manifest);
+    let (all_ok, hist_files) = tokio::task::spawn_blocking(move || {
+        let mut hist_files = hist_files;
+        let ok = verified && finalize_all(&finalize_state, &manifest, &mut hist_files);
         // 断线时保留未收完的分片,与原有行为一致。
         if complete { finalize_state.writer.cleanup(); }
-        ok
-    }).await.unwrap_or(false);
+        (ok, hist_files)
+    }).await.unwrap_or_default();
 
     let error = if !complete {
         Some(ErrorPayload { code: ErrorCode::ConnectionLost, message: "transfer incomplete".into() })
@@ -386,7 +397,7 @@ fn hashes_match(actual: Vec<(Uuid, String)>, expected: VerifyInfo) -> bool {
     expected.hashes.into_iter().all(|(id, hash)| hashes.remove(&id) == Some(hash))
 }
 
-fn finalize_all(state: &DrainState, manifest: &Manifest) -> bool {
+fn finalize_all(state: &DrainState, manifest: &Manifest, history: &mut [crate::history::HistoryFile]) -> bool {
     if let Some((src, dest)) = &state.staged_dir {
         if !dest.exists() && std::fs::rename(src, dest).is_ok() {
             return true;
@@ -401,13 +412,25 @@ fn finalize_all(state: &DrainState, manifest: &Manifest) -> bool {
         }
     }
     let files: Vec<_> = manifest.files.iter().filter(|f| f.kind == FileKind::File).collect();
-    let finalize = |slice: &[&FileMeta]| {
+    assert_eq!(files.len(), history.len());
+    let finalize = |slice: &[&FileMeta], records: &mut [crate::history::HistoryFile]| {
         let mut ok = true;
-        for f in slice {
+        for (f, record) in slice.iter().zip(records) {
             let src = &state.parts[&f.id].path;
-            if let Err(e) = state.writer.finalize_from(src, &f.rel_path) {
-                tracing::error!("finalize failed: {e}");
-                ok = false;
+            match state.writer.finalize_from(src, &f.rel_path) {
+                Ok(dest) => {
+                    // 发生重名时写回实际保存的文件名，避免从历史分享旧文件。
+                    if let Some(name) = dest.file_name()
+                        && Path::new(&f.rel_path).file_name() != Some(name)
+                    {
+                        record.rel_path = Path::new(&f.rel_path).with_file_name(name).to_string_lossy().into_owned();
+                        record.name = name.to_string_lossy().into_owned();
+                    }
+                }
+                Err(e) => {
+                    tracing::error!("finalize failed: {e}");
+                    ok = false;
+                }
             }
         }
         ok
@@ -415,12 +438,13 @@ fn finalize_all(state: &DrainState, manifest: &Manifest) -> bool {
     // 同一批存在重名目标时串行挑选后缀,避免并行任务选到同一路径。
     let mut names = std::collections::HashSet::new();
     if files.len() < 32 || files.iter().any(|f| !names.insert(f.rel_path.to_lowercase())) {
-        return finalize(&files);
+        return finalize(&files, history);
     }
     let threads = std::thread::available_parallelism().map_or(4, usize::from).min(4);
     std::thread::scope(|scope| {
-        let handles: Vec<_> = files.chunks(files.len().div_ceil(threads))
-            .map(|slice| scope.spawn(move || finalize(slice))).collect();
+        let batch = files.len().div_ceil(threads);
+        let handles: Vec<_> = files.chunks(batch).zip(history.chunks_mut(batch))
+            .map(|(slice, records)| scope.spawn(move || finalize(slice, records))).collect();
         handles.into_iter().all(|h| h.join().unwrap_or(false))
     })
 }
@@ -635,7 +659,12 @@ mod tests {
         state.parts[files.keys().next().unwrap()].write(0, b"new").unwrap();
         std::fs::create_dir(save.join("src")).unwrap();
         std::fs::write(save.join("src/a"), b"old").unwrap();
-        assert!(finalize_all(&state, &manifest));
+        let mut history = [crate::history::HistoryFile {
+            name: "a".into(), rel_path: "src/a".into(), size: 3,
+        }];
+        assert!(finalize_all(&state, &manifest, &mut history));
+        assert_eq!(history[0].rel_path, "src/a (1)");
+        assert_eq!(history[0].name, "a (1)");
         state.writer.cleanup();
         assert_eq!(std::fs::read(save.join("src/a")).unwrap(), b"old");
         assert_eq!(std::fs::read(save.join("src/a (1)")).unwrap(), b"new");

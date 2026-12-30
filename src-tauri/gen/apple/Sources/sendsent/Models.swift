@@ -36,6 +36,7 @@ struct PeerFoundEvent: Decodable { let peer: Peer }
 struct PeerLostEvent: Decodable { let device_id: String }
 
 struct FileMeta: Decodable {
+    let kind: String
     let name: String
     let rel_path: String
     let size: UInt64
@@ -61,7 +62,25 @@ struct TransferProgress: Decodable, Identifiable {
     let files_total: UInt64
     let speed_bps: UInt64
     var id: String { session_id }
-    var fraction: Double { bytes_total == 0 ? 0 : Double(bytes_done) / Double(bytes_total) }
+    // 方向和设备名由本地会话补齐，不属于 Rust 的 Progress 载荷。
+    private enum CodingKeys: String, CodingKey {
+        case session_id, state, bytes_done, bytes_total, files_done, files_total, speed_bps
+    }
+    var receiving = false
+    var peerName = ""
+    var waiting: Bool { state == "connecting" || state == "awaiting_accept" }
+    var title: String {
+        switch state {
+        case "connecting": return "正在连接"
+        case "awaiting_accept": return "等待对方接受"
+        case "finalizing": return "正在完成传输"
+        default: return receiving ? "正在接收" : "正在发送"
+        }
+    }
+    var fraction: Double {
+        if bytes_total == 0 { return state == "finalizing" ? 1 : 0 }
+        return min(1, Double(bytes_done) / Double(bytes_total))
+    }
 }
 struct ErrorPayload: Decodable { let code: String; let message: String }
 struct TransferFinished: Decodable {
@@ -82,6 +101,7 @@ struct HistoryRecord: Decodable, Identifiable {
     let started_at_ms: Int64
     let ended_at_ms: Int64
     let save_dir: String?
+    let has_local_paths: Bool?
     let error: String?
     var id: String { session_id }
 }

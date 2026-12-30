@@ -13,7 +13,7 @@ object Native {
     external fun nativeGetConfig(): String
     external fun nativeAddPeer(addr: String): String?
     external fun nativeSend(peerId: String, filesJson: String, secure: Boolean, verify: Boolean): String?
-    external fun nativeRespond(sessionId: String, accept: Boolean): String?
+    external fun nativeRespond(sessionId: String, accept: Boolean, stage: Boolean): String?
     external fun nativeDeleteHistory(sessionId: String): String?
     external fun nativeClearHistory()
     external fun nativeSetConfig(conns: Int, chunkKb: Long, splitMb: Long, zerocopy: Boolean): String?

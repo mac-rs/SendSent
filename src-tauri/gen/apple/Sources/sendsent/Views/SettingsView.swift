@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject var core: Core
@@ -8,6 +9,7 @@ struct SettingsView: View {
     @State private var chunkKb = 1024
     @State private var splitMb = 8
     @State private var zerocopy = true
+    @State private var choosingFolder = false
     @State private var loaded = false
 
     var body: some View {
@@ -33,6 +35,22 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Button { choosingFolder = true } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "folder.fill").foregroundStyle(.indigo)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("文件保存位置").foregroundStyle(.primary)
+                                Text(core.folderLabel).font(.footnote).foregroundStyle(.secondary)
+                                    .lineLimit(2).truncationMode(.middle)
+                            }
+                            Spacer()
+                            Text("更改").font(.callout)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    if core.chosenPath != nil {
+                        Button("恢复默认保存位置") { try? core.chooseFolder(nil) }
+                    }
                     Stepper(value: $conns, in: 1...32) {
                         numRow("并发连接数", "\(conns)")
                     }
@@ -48,7 +66,7 @@ struct SettingsView: View {
                 } header: {
                     Text("传输")
                 } footer: {
-                    Text("连接越多越快、占用越高;超过阈值的文件会切段并行传输。零拷贝默认开启,仅明文生效(加密自动回退)。数据块超过 1024 KB 需对端同为支持大帧的新版本。")
+                    Text("更改保存位置只影响之后接收的文件，已有文件不会移动。并发连接越多，资源占用越高。零拷贝仅用于明文传输。")
                 }
 
                 Section("关于") {
@@ -62,6 +80,11 @@ struct SettingsView: View {
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.large)
+            .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
+                do { try core.chooseFolder(result.get()) }
+                catch where (error as NSError).code == NSUserCancelledError {}
+                catch { core.flash("无法更改保存位置，" + error.localizedDescription) }
+            }
             .onAppear(perform: load)
             .onChange(of: conns) { _, _ in save() }
             .onChange(of: chunkKb) { _, _ in save() }

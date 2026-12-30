@@ -42,6 +42,9 @@ pub struct HistoryRecord {
     pub started_at_ms: i64,
     pub ended_at_ms: i64,
     pub save_dir: Option<String>,
+    /// 旧版只记录发送方路径，同名文件可能已被重命名，不能据此分享。
+    #[serde(default)]
+    pub has_local_paths: bool,
     pub error: Option<String>,
 }
 
@@ -79,6 +82,7 @@ pub fn make_record(
         started_at_ms,
         ended_at_ms: now_ms(),
         save_dir,
+        has_local_paths: direction == Direction::Recv && status == HistoryStatus::Completed,
         error,
     }
 }

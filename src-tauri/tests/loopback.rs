@@ -595,3 +595,29 @@ async fn bad_digest_rejects_unpublished_directory() {
     assert!(!save.join(".sendsent-tmp").exists());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn disconnected_sender_withdraws_pending_request() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+    let (server, _) = listener.accept().await.unwrap();
+    let id = Uuid::new_v4();
+    let hello = Hello {
+        device_id: "a".into(), name: "test".into(), platform: Platform::Android,
+        session_id: id, proto_ver: PROTO_VER, secure: false, verify: false,
+    };
+    let (events, mut rx) = mpsc::unbounded_channel();
+    let (_decision, drx) = oneshot::channel();
+    let (_streams, streams) = mpsc::channel(1);
+    let task = tokio::spawn(run_receiver(server, hello, events, drx, streams, identity("b"), dummy_tls_config()));
+    assert_eq!(read_control(&mut client).await.unwrap().0, MsgType::HelloAck);
+    let manifest = Manifest { session_id: id, files: vec![], total_count: 0, total_size: 0 };
+    write_control(&mut client, MsgType::Manifest, &postcard::to_stdvec(&manifest).unwrap()).await.unwrap();
+    assert!(matches!(rx.recv().await, Some(TransferEvent::Request { .. })));
+    drop(client);
+    let event = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv()).await.unwrap();
+    assert!(matches!(event, Some(TransferEvent::Finished {
+        session_id, state: FinishedState::Cancelled, ..
+    }) if session_id == id));
+    task.await.unwrap().unwrap();
+}

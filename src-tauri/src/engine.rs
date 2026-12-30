@@ -169,13 +169,8 @@ fn spawn_tasks(
     });
 
     core.runtime.spawn(async move {
-        let mut throttle = crate::misc::Throttle::new(std::time::Duration::from_millis(100));
+        // 收发端已经每 200 ms 采样。连接、等待确认和收尾事件可能相隔不到一帧。
         while let Some(ev) = trx.recv().await {
-            if let TransferEvent::Progress { session_id, .. } = &ev
-                && !throttle.allow_at(*session_id, std::time::Instant::now())
-            {
-                continue;
-            }
             if let TransferEvent::Finished { session_id, .. } = &ev {
                 sessions.cleanup_session(*session_id).await;
             }
@@ -212,17 +207,47 @@ pub fn qr_json(size: u32, ip: Option<String>) -> Result<String, String> {
     crate::misc::my_qr_base64(&name, c.port, &save, Some(size), ip).map(|b| serde_json::json!(b).to_string())
 }
 
+fn device_address(input: &str, default_port: u16) -> Option<std::net::SocketAddr> {
+    use std::net::{IpAddr, SocketAddr};
+    let text = input.trim();
+    let addr = if let Some(payload) = text.strip_prefix("sendsent://") {
+        let (_, query) = payload.split_once('?')?;
+        query.split('&').find_map(|pair| pair.strip_prefix("addr="))?
+    } else {
+        text
+    };
+    let socket = addr.parse::<SocketAddr>().ok()
+        .or_else(|| addr.parse::<IpAddr>().ok().map(|ip| SocketAddr::new(ip, default_port)))?;
+    (socket.port() != 0 && !socket.ip().is_unspecified() && !socket.ip().is_multicast())
+        .then_some(socket)
+}
+
+#[test]
+fn mobile_address_accepts_local_qr_and_ip() {
+    let expected = Some("192.168.1.5:52225".parse().unwrap());
+    for input in [" 192.168.1.5 ", "192.168.1.5:52225", "sendsent://%E8%AE%BE?addr=192.168.1.5:52225&dir=x"] {
+        assert_eq!(device_address(input, 52225), expected);
+    }
+    assert_eq!(device_address("[::1]:123", 52225).unwrap().port(), 123);
+    for input in ["999.1.1.1", "0.0.0.0", "1.2.3.4:0", "1.2.3.4:65536", "sendsent://x?dir=x", "https://x?addr=1.2.3.4"] {
+        assert!(device_address(input, 52225).is_none());
+    }
+}
+
 pub fn add_peer(addr: &str) -> Result<(), String> {
     let c = core().ok_or("not initialized")?;
-    let sock: std::net::SocketAddr = addr.parse().map_err(|e| format!("invalid address: {e}"))?;
+    let sock = device_address(addr, c.port).ok_or("请输入有效的 IP 地址和端口，或扫描 SendSent 二维码")?;
+    if c.runtime.block_on(c.discovery.peers()).iter().any(|p| p.addrs.contains(&sock)) {
+        return Err("设备已在附近列表中".into());
+    }
     c.runtime.block_on(c.discovery.add_manual_peer(sock)).map_err(|e| e.to_string())
 }
 
 pub fn send(peer_id: &str, files_json: &str, secure: bool, verify: bool) -> Result<String, String> {
     let c = core().ok_or("not initialized")?;
-    let files = resolve_files(files_json)?;
     let peers = c.runtime.block_on(c.discovery.peers());
-    let peer = peers.into_iter().find(|p| p.device_id == peer_id).ok_or("peer not found")?;
+    let peer = peers.into_iter().find(|p| p.device_id == peer_id).ok_or("设备已离线，请重新选择")?;
+    let files = resolve_files(files_json)?;
     let cfg = c.config.lock().unwrap().clone();
     // start_send 内部会 tokio::spawn,必须在 runtime 上下文里调用。
     let _guard = c.runtime.enter();
@@ -245,23 +270,26 @@ fn resolve_files(files_json: &str) -> Result<Vec<String>, String> {
         return Ok(parsed.into_iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect());
     }
     let fds: Vec<FdFile> = serde_json::from_str(files_json).map_err(|e| e.to_string())?;
-    let base = std::env::temp_dir().join("sendsent-fds");
-    let _ = std::fs::create_dir_all(&base);
-    let mut out = Vec::new();
+    // 虚拟路径只用于保留文件名。文件内容由 open_source / source_len 从 fd 读取。
+    let mut sources = Vec::with_capacity(fds.len());
     for f in fds {
-        let safe: String = f
-            .name
-            .chars()
-            .map(|c| if c.is_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
-            .collect();
-        let dir = base.join(uuid::Uuid::new_v4().to_string());
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let link = dir.join(if safe.is_empty() { "file".to_string() } else { safe });
-        std::os::unix::fs::symlink(format!("/proc/self/fd/{}", f.fd), &link).map_err(|e| e.to_string())?;
-        let link_str = link.to_string_lossy().into_owned();
-        // SELinux 拒绝按路径 open /proc/self/fd;登记 fd 供 misc::open_source 直读。
-        crate::misc::register_fd(link_str.clone(), f.fd);
-        out.push(link_str);
+        use std::os::fd::FromRawFd;
+        let name = std::path::Path::new(&f.name).file_name().ok_or("文件名无效")?;
+        let path = std::env::temp_dir().join("sendsent-fds")
+            .join(uuid::Uuid::new_v4().to_string()).join(name);
+        // Kotlin 只在 nativeSend 调用期间持有原始 fd。失败时局部 File 自动释放。
+        let fd = unsafe { libc::fcntl(f.fd, libc::F_DUPFD_CLOEXEC, 0) };
+        if fd < 0 { return Err(std::io::Error::last_os_error().to_string()); }
+        let file = unsafe { std::fs::File::from_raw_fd(fd) };
+        if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+            return Err("请先将文件下载到本机再发送".into());
+        }
+        sources.push((path.to_string_lossy().into_owned(), file));
+    }
+    let mut out = Vec::with_capacity(sources.len());
+    for (path, file) in sources {
+        crate::misc::register_fd(path.clone(), file);
+        out.push(path);
     }
     Ok(out)
 }
@@ -271,10 +299,14 @@ fn resolve_files(files_json: &str) -> Result<Vec<String>, String> {
     serde_json::from_str(files_json).map_err(|e| e.to_string())
 }
 
-pub fn respond(session_id: &str, accept: bool) -> Result<(), String> {
+pub fn respond(session_id: &str, accept: bool, destination: Option<PathBuf>) -> Result<(), String> {
     let c = core().ok_or("not initialized")?;
     let id = uuid::Uuid::parse_str(session_id).map_err(|e| e.to_string())?;
-    let save = c.save_dir.clone();
+    // 在接受请求时固定目录，后续修改设置不影响进行中的任务。
+    let save = destination.unwrap_or_else(|| c.save_dir.clone());
+    if accept {
+        std::fs::create_dir_all(&save).map_err(|_| "保存位置不可用，请在设置中重新选择文件夹")?;
+    }
     c.runtime.block_on(c.sessions.respond(id, accept, save, None)).map_err(|e| e.to_string())
 }
 

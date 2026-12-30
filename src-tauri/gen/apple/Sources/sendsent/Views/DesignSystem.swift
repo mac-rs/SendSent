@@ -157,7 +157,7 @@ func platformLabel(_ p: String) -> String {
     case "android": return "Android"
     case "windows": return "Windows"
     case "linux": return "Linux"
-    default: return "Unknown"
+    default: return "其他设备"
     }
 }
 

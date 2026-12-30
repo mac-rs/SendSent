@@ -133,18 +133,23 @@ impl Throttle {
 // 因此把逻辑路径映射到已打开 fd，发送时 dup 该 fd 直接读。
 
 #[cfg(target_os = "android")]
-static FD_MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, i32>>> =
+static FD_MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::fs::File>>> =
     std::sync::OnceLock::new();
 
 #[cfg(target_os = "android")]
-fn fd_map() -> &'static std::sync::Mutex<std::collections::HashMap<String, i32>> {
+fn fd_map() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::fs::File>> {
     FD_MAP.get_or_init(Default::default)
 }
 
-/// 记录逻辑路径 -> 已打开 fd（fd 由 Kotlin 通过 PFD 保活）。
 #[cfg(target_os = "android")]
-pub fn register_fd(path: String, fd: i32) {
-    fd_map().lock().unwrap().insert(path, fd);
+pub fn register_fd(path: String, file: std::fs::File) {
+    fd_map().lock().unwrap().insert(path, file);
+}
+
+#[cfg(target_os = "android")]
+pub fn release_sources(paths: &[String]) {
+    let mut sources = fd_map().lock().unwrap();
+    for path in paths { sources.remove(path); }
 }
 
 /// 定位读:unix 走 pread;Windows 走 OVERLAPPED seek_read(不动文件指针,
@@ -167,13 +172,8 @@ pub fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Re
 pub fn open_source(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     #[cfg(target_os = "android")]
     {
-        let key = path.to_string_lossy().to_string();
-        if let Some(fd) = fd_map().lock().unwrap().get(&key).copied() {
-            let dup = unsafe { libc::dup(fd) };
-            if dup >= 0 {
-                use std::os::unix::io::FromRawFd;
-                return Ok(unsafe { std::fs::File::from_raw_fd(dup) });
-            }
+        if let Some(file) = fd_map().lock().unwrap().get(path.to_string_lossy().as_ref()) {
+            return file.try_clone();
         }
     }
     std::fs::File::open(path)
@@ -183,12 +183,8 @@ pub fn open_source(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 pub fn source_len(path: &std::path::Path) -> std::io::Result<u64> {
     #[cfg(target_os = "android")]
     {
-        let key = path.to_string_lossy().to_string();
-        if let Some(fd) = fd_map().lock().unwrap().get(&key).copied() {
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            if unsafe { libc::fstat(fd, &mut st) } == 0 {
-                return Ok(st.st_size as u64);
-            }
+        if let Some(file) = fd_map().lock().unwrap().get(path.to_string_lossy().as_ref()) {
+            return Ok(file.metadata()?.len());
         }
     }
     Ok(std::fs::metadata(path)?.len())

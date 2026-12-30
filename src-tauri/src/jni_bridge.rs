@@ -174,10 +174,18 @@ pub extern "system" fn Java_com_mankong_sendsent_Native_nativeRespond(
     _this: JObject<'_>,
     sid: JString<'_>,
     accept: jboolean,
+    stage: jboolean,
 ) -> jstring {
     env.with_env(|env| -> jni::errors::Result<jstring> {
         let Some(s) = s_arg(env, &sid) else { return Ok(err(env, "bad sid")) };
-        Ok(match engine::respond(&s, accept) {
+        // SAF 树 URI 不能作为 POSIX 路径使用。每个会话独立暂存，完成后由 Kotlin 导出。
+        let destination = if accept && stage {
+            let (Some(core), Ok(id)) = (engine::core(), uuid::Uuid::parse_str(&s)) else {
+                return Ok(err(env, "会话不可用"));
+            };
+            Some(core.save_dir.join(".exports").join(id.to_string()))
+        } else { None };
+        Ok(match engine::respond(&s, accept, destination) {
             Ok(()) => std::ptr::null_mut(),
             Err(e) => err(env, e),
         })

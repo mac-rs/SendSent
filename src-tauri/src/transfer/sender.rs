@@ -23,7 +23,11 @@ pub async fn run_sender(
     events: mpsc::UnboundedSender<TransferEvent>,
     config: TransferConfig, secure: bool, verify: bool,
 ) -> Result<()> {
+    #[cfg(target_os = "android")]
+    let sources = files.clone();
     let result = run_sender_inner(session_id, peer_addrs, files, our.clone(), peer_name, peer_platform, events.clone(), config, secure, verify).await;
+    #[cfg(target_os = "android")]
+    crate::misc::release_sources(&sources);
     if let Err(e) = &result {
         tracing::error!("sender failed: {e}");
         let _ = events.send(TransferEvent::Finished { session_id, state: FinishedState::Failed,
@@ -181,10 +185,15 @@ async fn run_sender_inner(
         // 不重传已经部分写入的分片,任一连接失败就停止其余连接和进度任务。
         if let Err(e) = worker.map_err(anyhow::Error::from).and_then(|r| r) {
             sm_task.abort();
+            let _ = sm_task.await;
             return Err(e);
         }
     }
     sm_task.abort();
+    let _ = sm_task.await;
+    let done = total_done.bytes.load(Ordering::Relaxed);
+    let _ = events.send(TransferEvent::Progress { session_id, state: SessionState::Finalizing,
+        bytes_done: done, bytes_total: manifest.total_size, files_done: files_total, files_total, speed_bps: 0 });
 
     if verify {
         let hashes = super::verify::hashes(file_map.into_iter().collect(), pipeline).await?;
@@ -195,10 +204,6 @@ async fn run_sender_inner(
             write_control(control.as_mut().unwrap(), MsgType::VerifyInfo, &payload).await?;
         }
     }
-
-    let done = total_done.bytes.load(Ordering::Relaxed);
-    let _ = events.send(TransferEvent::Progress { session_id, state: SessionState::Finalizing,
-        bytes_done: done, bytes_total: manifest.total_size, files_done: files_total, files_total, speed_bps: 0 });
 
     let (ty, payload) = if let Some(ref mut s) = control_tls {
         read_control(s).await?

@@ -141,11 +141,26 @@ pub unsafe extern "C" fn sendsent_ios_send(
 /// `session_id` 必须指向合法的 NUL 结尾 UTF-8 字符串,或传 null(返回错误 JSON)。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sendsent_ios_respond(session_id: *const c_char, accept: bool) -> *mut c_char {
+    unsafe { sendsent_ios_respond_to(session_id, accept, std::ptr::null()) }
+}
+
+/// # Safety
+/// 两个字符串指针必须为有效的 UTF-8 C 字符串或 null。目录由系统文件选择器授权。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sendsent_ios_respond_to(
+    session_id: *const c_char, accept: bool, directory: *const c_char,
+) -> *mut c_char {
     let s = match unsafe { cstr(session_id) } {
         Ok(s) => s,
         Err(e) => return err(e),
     };
-    ffi_try(engine::respond(&s, accept))
+    let destination = if directory.is_null() { None } else {
+        match unsafe { cstr(directory) } {
+            Ok(path) => Some(PathBuf::from(path)),
+            Err(e) => return err(e),
+        }
+    };
+    ffi_try(engine::respond(&s, accept, destination))
 }
 
 #[unsafe(no_mangle)]

@@ -18,8 +18,8 @@ func sendsent_ios_qr(_ size: UInt32, _ ip: UnsafePointer<CChar>?) -> UnsafeMutab
 func sendsent_ios_add_peer(_ addr: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
 @_silgen_name("sendsent_ios_send")
 func sendsent_ios_send(_ peerId: UnsafePointer<CChar>?, _ filesJson: UnsafePointer<CChar>?, _ secure: Bool, _ verify: Bool) -> UnsafeMutablePointer<CChar>?
-@_silgen_name("sendsent_ios_respond")
-func sendsent_ios_respond(_ sessionId: UnsafePointer<CChar>?, _ accept: Bool) -> UnsafeMutablePointer<CChar>?
+@_silgen_name("sendsent_ios_respond_to")
+func sendsent_ios_respond_to(_ sessionId: UnsafePointer<CChar>?, _ accept: Bool, _ directory: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
 @_silgen_name("sendsent_ios_history")
 func sendsent_ios_history() -> UnsafeMutablePointer<CChar>?
 @_silgen_name("sendsent_ios_clear_history")
@@ -87,8 +87,12 @@ func ffiSend(peerId: String, files: [String], secure: Bool, verify: Bool) throws
     return sid
 }
 
-func ffiRespond(sessionId: String, accept: Bool) throws {
-    try sessionId.withCString { try throwIfError(sendsent_ios_respond($0, accept)) }
+func ffiRespond(sessionId: String, accept: Bool, directory: URL) throws {
+    try sessionId.withCString { sid in
+        try directory.path.withCString { path in
+            try throwIfError(sendsent_ios_respond_to(sid, accept, path))
+        }
+    }
 }
 func ffiClearHistory() throws { try throwIfError(sendsent_ios_clear_history()) }
 func ffiDeleteHistory(sessionId: String) throws {

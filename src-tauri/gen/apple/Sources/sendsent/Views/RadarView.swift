@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 
 /// AirDrop 式雷达:我居中,附近设备环绕;点选后在底部发送并设置加密/校验。
 struct RadarView: View {
+    let openTransfers: () -> Void
+    @State private var preparing = false
     @EnvironmentObject var core: Core
     @Environment(\.colorScheme) private var scheme
     @State private var selected: Peer?
@@ -40,7 +42,9 @@ struct RadarView: View {
             allowedContentTypes: [.data, .image, .movie, .audio, .pdf, .text, .archive],
             allowsMultipleSelection: true
         ) { result in
-            if case let .success(urls) = result, !urls.isEmpty, let p = selected {
+            if case let .failure(error) = result {
+                if (error as NSError).code != NSUserCancelledError { core.flash("无法读取所选文件") }
+            } else if case let .success(urls) = result, !urls.isEmpty, let p = selected {
                 core.send(peer: p, files: urls, secure: secure, verify: verify)
             }
         }
@@ -57,7 +61,10 @@ struct RadarView: View {
         }
         .onAppear { pulse = true; spin = true }
         .onChange(of: peers) { _, new in
-            if let s = selected, !new.contains(where: { $0.device_id == s.device_id }) { selected = nil }
+            if let s = selected {
+                selected = new.first { $0.id == s.id }
+                if selected == nil { core.flash("所选设备已离线") }
+            }
         }
     }
 
@@ -78,6 +85,7 @@ struct RadarView: View {
                     .background(Circle().fill(Color.ssField))
                     .overlay(Circle().strokeBorder(Color.ssCardBorder, lineWidth: 0.5))
             }
+            .accessibilityLabel("添加设备")
         }
         .padding(.horizontal, DS.Spacing.lg)
         .padding(.top, DS.Spacing.sm)
@@ -89,44 +97,69 @@ struct RadarView: View {
         GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
-            let center = CGPoint(x: w / 2, y: h * 0.44)
+            let center = CGPoint(x: w / 2, y: h * 0.5)
             let radius = min(w, h) * 0.33
 
-            ZStack {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture { withAnimation(DS.Anim.quick) { selected = nil } }
+            if !peers.isEmpty && (peers.count > 4 || min(w, h) < 350) {
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(peers) { peer in
+                            Button {
+                                selected = selected?.id == peer.id ? nil : peer
+                            } label: {
+                                HStack {
+                                    PlatformAvatar(peer: peer, size: 42)
+                                    Text(peer.name).lineLimit(2)
+                                    Spacer()
+                                    if selected?.id == peer.id {
+                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.indigo)
+                                    }
+                                }
+                                .padding(12)
+                                .ssCard()
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(DS.Spacing.md)
+                }
+            } else {
+                ZStack {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { withAnimation(DS.Anim.quick) { selected = nil } }
 
-                Circle()
-                    .fill(RadialGradient(colors: [Color.indigo.opacity(isDark ? 0.28 : 0.13), .clear],
-                                         center: .center, startRadius: 0, endRadius: radius * 1.5))
-                    .frame(width: radius * 3, height: radius * 3)
-                    .position(center)
-                    .allowsHitTesting(false)
+                    Circle()
+                        .fill(RadialGradient(colors: [Color.indigo.opacity(isDark ? 0.28 : 0.13), .clear],
+                                             center: .center, startRadius: 0, endRadius: radius * 1.5))
+                        .frame(width: radius * 3, height: radius * 3)
+                        .position(center)
+                        .allowsHitTesting(false)
 
-                ring(radius * 1.34, dashed: false, center)
-                ring(radius * 1.02, dashed: true, center)
-                ring(radius * 0.70, dashed: false, center)
+                    ring(radius * 1.34, dashed: false, center)
+                    ring(radius * 1.02, dashed: true, center)
+                    ring(radius * 0.70, dashed: false, center)
 
-                Circle()
-                    .fill(AngularGradient(
-                        gradient: Gradient(colors: [Color.indigo.opacity(isDark ? 0.14 : 0.10), .clear]),
-                        center: .center, startAngle: .degrees(0), endAngle: .degrees(90)))
-                    .frame(width: radius * 1.34 * 2, height: radius * 1.34 * 2)
-                    .rotationEffect(.degrees(spin ? 360 : 0))
-                    .animation(.linear(duration: 6).repeatForever(autoreverses: false), value: spin)
-                    .position(center)
-                    .allowsHitTesting(false)
+                    Circle()
+                        .fill(AngularGradient(
+                            gradient: Gradient(colors: [Color.indigo.opacity(isDark ? 0.14 : 0.10), .clear]),
+                            center: .center, startAngle: .degrees(0), endAngle: .degrees(90)))
+                        .frame(width: radius * 1.34 * 2, height: radius * 1.34 * 2)
+                        .rotationEffect(.degrees(spin ? 360 : 0))
+                        .animation(.linear(duration: 6).repeatForever(autoreverses: false), value: spin)
+                        .position(center)
+                        .allowsHitTesting(false)
 
-                pulseRings(center, radius * 0.70)
+                    pulseRings(center, radius * 0.70)
 
-                meNode.position(center)
+                    meNode.position(center)
 
-                ForEach(Array(peers.enumerated()), id: \.element.id) { idx, peer in
-                    let a = angle(index: idx, count: peers.count)
-                    peerNode(peer)
-                        .position(x: center.x + CGFloat(cos(a)) * radius,
-                                  y: center.y + CGFloat(sin(a)) * radius)
+                    ForEach(Array(peers.enumerated()), id: \.element.id) { idx, peer in
+                        let a = angle(index: idx, count: peers.count)
+                        peerNode(peer)
+                            .position(x: center.x + CGFloat(cos(a)) * radius,
+                                      y: center.y + CGFloat(sin(a)) * radius)
+                    }
                 }
             }
         }
@@ -175,7 +208,7 @@ struct RadarView: View {
     private func peerNode(_ peer: Peer) -> some View {
         let isSel = selected?.device_id == peer.device_id
         return Button {
-            withAnimation(DS.Anim.bouncy) { selected = peer }
+            withAnimation(DS.Anim.bouncy) { selected = isSel ? nil : peer }
         } label: {
             VStack(spacing: 8) {
                 ZStack {
@@ -196,12 +229,6 @@ struct RadarView: View {
     }
 
     private func angle(index: Int, count: Int) -> Double {
-        guard count > 0 else { return -.pi / 2 }
-        if count == 1 { return -.pi / 2 }
-        let start = -140.0 * .pi / 180, end = -40.0 * .pi / 180
-        if count <= 4 {
-            return start + (end - start) * Double(index) / Double(count - 1)
-        }
         return -.pi / 2 + (2 * .pi) * Double(index) / Double(count)
     }
 
@@ -209,7 +236,11 @@ struct RadarView: View {
 
     private var actionBar: some View {
         VStack(spacing: DS.Spacing.sm) {
-            if let p = active { progressRow(p) }
+            if preparing {
+                HStack { ProgressView(); Text("正在准备文件…").font(Type.callout()) }
+            } else if let p = active {
+                Button(action: openTransfers) { progressRow(p) }.buttonStyle(.plain)
+            }
 
             if let p = selected {
                 HStack(spacing: DS.Spacing.md) {
@@ -236,6 +267,7 @@ struct RadarView: View {
                             .background(Capsule().fill(Color.indigo))
                     }
                     .buttonStyle(.plain)
+                    .disabled(preparing)
                 }
 
                 Divider().overlay(Color.ssHairline)
@@ -244,8 +276,14 @@ struct RadarView: View {
                     toggleChip("加密传输", "lock.fill", $secure)
                     toggleChip("SHA-256", "checkmark.shield.fill", $verify)
                 }
+            } else if peers.isEmpty {
+                Button { showAdd = true } label: {
+                    Label("扫码或输入 IP 添加设备", systemImage: "qrcode.viewfinder")
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                }
+                .buttonStyle(.bordered)
             } else {
-                Text(peers.isEmpty ? "正在搜索附近设备…" : "点按附近的设备,再选择文件发送")
+                Text("点按设备选择，再次点按取消")
                     .font(Type.callout())
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
@@ -262,11 +300,16 @@ struct RadarView: View {
 
     private func progressRow(_ p: TransferProgress) -> some View {
         HStack(spacing: DS.Spacing.sm) {
-            ProgressView(value: p.fraction).tint(.indigo)
-            Text("\(Int(p.fraction * 100))% · \(prettySize(p.speed_bps))/s")
-                .font(Type.mono(12))
-                .foregroundStyle(.secondary)
+            if p.waiting { ProgressView() }
+            Text("\(p.title) · \(p.peerName)").font(Type.calloutEm()).lineLimit(1)
+            Spacer(minLength: 0)
+            if !p.waiting {
+                Text("\(Int(p.fraction * 100))%").font(Type.mono(12))
+            }
+            Image(systemName: "chevron.right").foregroundStyle(.secondary)
         }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
 
     private func toggleChip(_ title: String, _ symbol: String, _ isOn: Binding<Bool>) -> some View {
@@ -278,7 +321,7 @@ struct RadarView: View {
         }
         .foregroundStyle(isOn.wrappedValue ? Color.indigo : Color.secondary)
         .padding(.horizontal, 12)
-        .frame(height: 38)
+        .frame(height: 44)
         .frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
             .fill(isOn.wrappedValue ? Color.indigo.opacity(0.14) : Color.ssCard))
@@ -286,23 +329,34 @@ struct RadarView: View {
             .strokeBorder(isOn.wrappedValue ? Color.indigo.opacity(0.30) : Color.ssCardBorder, lineWidth: 0.5))
         .contentShape(Rectangle())
         .onTapGesture { withAnimation(DS.Anim.quick) { isOn.wrappedValue.toggle() } }
+        .accessibilityRepresentation { Toggle(title, isOn: isOn) }
     }
 
     /// 相册选择 → 写入临时文件 → 发送(PhotosPicker 跨进程选择,不需要相册权限)。
     private func sendPhotos(_ items: [PhotosPickerItem]) async {
         guard let peer = selected else { photoItems = []; return }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sendsent-photos", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        var urls: [URL] = []
-        for item in items {
-            guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
-            let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "dat"
-            let url = dir.appendingPathComponent("\(UUID().uuidString).\(ext)")
-            if (try? data.write(to: url)) != nil { urls.append(url) }
-        }
-        photoItems = []
-        if !urls.isEmpty {
-            core.send(peer: peer, files: urls, secure: secure, verify: verify)
+        let secure = self.secure
+        let verify = self.verify
+        preparing = true
+        defer { preparing = false; photoItems = [] }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sendsent-\(UUID())", isDirectory: true)
+        let cleanup = { () -> Void in try? FileManager.default.removeItem(at: dir) }
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            var urls: [URL] = []
+            for item in items {
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    throw FFIError.message("所选照片或视频无法读取")
+                }
+                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "dat"
+                let url = dir.appendingPathComponent("\(UUID().uuidString).\(ext)")
+                try await Task.detached(priority: .userInitiated) { try data.write(to: url) }.value
+                urls.append(url)
+            }
+            core.send(peer: peer, files: urls, secure: secure, verify: verify, cleanup: cleanup)
+        } catch {
+            cleanup()
+            core.flash("文件准备失败，\(error.localizedDescription)")
         }
     }
 }

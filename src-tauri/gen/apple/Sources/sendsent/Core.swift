@@ -17,7 +17,12 @@ final class Core: ObservableObject {
     @Published var peers: [Peer] = []
     @Published var progress: [String: TransferProgress] = [:]
     @Published var history: [HistoryRecord] = []
-    @Published var request: TransferRequest?
+    @Published private(set) var requests: [TransferRequest] = []
+    private var incoming: [String: String] = [:]
+    private var outgoing: [String: String] = [:]
+    private var releaseFiles: [String: () -> Void] = [:]
+    private var receiveFolders: [String: FolderAccess] = [:]
+    private var dismissToast: Task<Void, Never>?
     @Published var identity: Identity?
     @Published var addresses: [MyAddress] = []
     @Published var toast: String?
@@ -32,6 +37,48 @@ final class Core: ObservableObject {
 
     let port: UInt16 = 52225
     let saveDir: URL
+    @Published private(set) var chosenPath = UserDefaults.standard.string(forKey: "receiveFolder")
+
+    var folderLabel: String {
+        chosenPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "SendSent / sendsent（默认）"
+    }
+
+    func chooseFolder(_ url: URL?) throws {
+        if let url {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard url.isFileURL, FileManager.default.isWritableFile(atPath: url.path) else {
+                throw FFIError.message("此文件夹不可写，请选择其他位置")
+            }
+            try rememberFolder(url, key: url.path)
+        }
+        chosenPath = url?.path
+        UserDefaults.standard.set(chosenPath, forKey: "receiveFolder")
+        flash(url == nil ? "已恢复默认保存位置" : "已更新文件保存位置")
+    }
+
+    // 旧记录仍需使用接收时的文件夹授权。
+    private func rememberFolder(_ url: URL, key: String) throws {
+        let bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+        UserDefaults.standard.set(bookmark, forKey: "folderBookmark:" + key)
+    }
+
+    func accessFolder(_ path: String?) throws -> FolderAccess {
+        guard let path, let data = UserDefaults.standard.data(forKey: "folderBookmark:" + path) else {
+            return FolderAccess(url: saveDir, scoped: false)
+        }
+        var stale = false
+        let url = try URL(resolvingBookmarkData: data, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
+        let access = FolderAccess(url: url, scoped: url.startAccessingSecurityScopedResource())
+        guard FileManager.default.isReadableFile(atPath: url.path) else {
+            throw FFIError.message("无法访问保存位置，请在设置中重新选择文件夹")
+        }
+        if stale || path != url.path {
+            try rememberFolder(url, key: path)
+            if path != url.path { try rememberFolder(url, key: url.path) }
+        }
+        return access
+    }
 
     private init() {
         let fm = FileManager.default
@@ -68,29 +115,49 @@ final class Core: ObservableObject {
               let k = try? JSONDecoder().decode(KindOnly.self, from: data) else { return }
         switch k.kind {
         case "peer_found":
-            if let e = try? JSONDecoder().decode(PeerFoundEvent.self, from: data),
-               !peers.contains(where: { $0.device_id == e.peer.device_id }) {
-                peers.append(e.peer)
+            if let e = try? JSONDecoder().decode(PeerFoundEvent.self, from: data) {
+                if let i = peers.firstIndex(where: { $0.id == e.peer.id }) {
+                    peers[i] = e.peer
+                } else { peers.append(e.peer) }
             }
         case "peer_lost":
             if let e = try? JSONDecoder().decode(PeerLostEvent.self, from: data) {
                 peers.removeAll { $0.device_id == e.device_id }
             }
         case "Request":
-            request = try? JSONDecoder().decode(TransferRequest.self, from: data)
+            if let request = try? JSONDecoder().decode(TransferRequest.self, from: data),
+               incoming[request.id] == nil {
+                incoming[request.id] = request.sender.name
+                requests.append(request)
+            }
         case "Progress":
-            if let e = try? JSONDecoder().decode(TransferProgress.self, from: data) {
+            if var e = try? JSONDecoder().decode(TransferProgress.self, from: data) {
+                e.receiving = incoming[e.id] != nil
+                e.peerName = incoming[e.id] ?? outgoing[e.id] ?? "未知设备"
                 progress[e.session_id] = e
             }
         case "Finished":
             if let e = try? JSONDecoder().decode(TransferFinished.self, from: data) {
-                progress.removeValue(forKey: e.session_id)
-                reloadHistory()
+                let id = e.session_id
+                progress.removeValue(forKey: id)
+                requests.removeAll { $0.id == id }
+                releaseFiles.removeValue(forKey: id)?()
+                receiveFolders.removeValue(forKey: id)
+                let sender = incoming.removeValue(forKey: id)
+                let recipient = outgoing.removeValue(forKey: id)
+                let name = sender ?? recipient ?? "未知设备"
+                switch e.state {
+                case "completed": flash(sender == nil ? "已发送给 \(name)" : "已接收来自 \(name) 的文件")
+                case "rejected": flash(sender == nil ? "\(name) 拒绝了传输" : "已拒绝 \(name) 的请求")
+                case "cancelled": flash("\(name) · 传输已取消")
+                default: flash("\(name) · 传输失败，\(e.error?.message ?? "请检查连接后重试")")
+                }
             }
         case "Recorded":
             if let e = try? JSONDecoder().decode(HistoryRecord.self, from: data) {
                 history.removeAll { $0.session_id == e.session_id }
                 history.insert(e, at: 0)
+                if history.count > 200 { history.removeLast() }
             }
         default:
             break
@@ -98,38 +165,47 @@ final class Core: ObservableObject {
     }
 
     func flash(_ text: String) {
+        dismissToast?.cancel()
         toast = text
-        Task {
-            try? await Task.sleep(nanoseconds: 2_400_000_000)
-            if toast == text { toast = nil }
+        dismissToast = Task {
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { toast = nil }
         }
     }
 
-    func send(peer: Peer, files: [URL], secure: Bool, verify: Bool) {
-        var accessed: [URL] = []
-        for u in files where u.startAccessingSecurityScopedResource() { accessed.append(u) }
-        let paths = files.map(\.path)
-        do {
-            _ = try ffiSend(peerId: peer.device_id, files: paths, secure: secure, verify: verify)
-            flash("已发送到 \(peer.name)")
-        } catch {
-            flash("发送失败: \(error.localizedDescription)")
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+    func send(peer: Peer, files: [URL], secure: Bool, verify: Bool, cleanup: @escaping () -> Void = {}) {
+        let accessed = files.filter { $0.startAccessingSecurityScopedResource() }
+        let release = {
             accessed.forEach { $0.stopAccessingSecurityScopedResource() }
+            cleanup()
+        }
+        do {
+            let id = try ffiSend(peerId: peer.id, files: files.map(\.path), secure: secure, verify: verify)
+            outgoing[id] = peer.name
+            releaseFiles[id] = release
+        } catch {
+            release()
+            flash("发送失败，\(error.localizedDescription)")
         }
     }
 
-    func respond(accept: Bool) {
-        guard let sid = request?.session_id else { return }
-        do { try ffiRespond(sessionId: sid, accept: accept) }
-        catch { flash("响应失败: \(error.localizedDescription)") }
-        request = nil
-    }
-
-    func addPeer(_ addr: String) {
-        do { try ffiAddPeer(addr); flash("已添加 \(addr)") }
-        catch { flash("添加失败: \(error.localizedDescription)") }
+    func respond(id: String, accept: Bool) throws {
+        guard requests.first?.id == id else { return }
+        var access: FolderAccess?
+        if accept, chosenPath != nil {
+            do {
+                let selected = try accessFolder(chosenPath)
+                guard FileManager.default.isWritableFile(atPath: selected.url.path) else {
+                    throw FFIError.message("保存位置不可写")
+                }
+                access = selected
+            } catch {
+                flash("保存位置不可用，本次将保存到默认文件夹")
+            }
+        }
+        try ffiRespond(sessionId: id, accept: accept, directory: access?.url ?? saveDir)
+        receiveFolders[id] = access
+        requests.removeFirst()
     }
 
     func hide(_ peer: Peer) {
@@ -172,5 +248,20 @@ final class Core: ObservableObject {
 
     func history(for peer: Peer) -> [HistoryRecord] {
         history.filter { $0.peer_name == peer.name }
+    }
+}
+
+/// 一笔接收或一次预览持有一份系统授权，设置变化不打断当前操作。
+final class FolderAccess {
+    let url: URL
+    private let scoped: Bool
+
+    init(url: URL, scoped: Bool) {
+        self.url = url
+        self.scoped = scoped
+    }
+
+    deinit {
+        if scoped { url.stopAccessingSecurityScopedResource() }
     }
 }

@@ -44,9 +44,9 @@ struct RootView: View {
 
     var body: some View {
         TabView(selection: $sel) {
-            RadarView()
+            RadarView { sel = 1 }
                 .tabItem { Label("附近", systemImage: "dot.radiowaves.left.and.right") }.tag(0)
-            TransfersView()
+            TransfersView { sel = 0 }.badge(core.progress.count)
                 .tabItem { Label("传输", systemImage: "arrow.left.arrow.right") }.tag(1)
             ProfileView()
                 .tabItem { Label("我的", systemImage: "person.crop.circle") }.tag(2)
@@ -54,21 +54,32 @@ struct RootView: View {
                 .tabItem { Label("设置", systemImage: "gearshape") }.tag(3)
         }
         .tint(.indigo)
-        .alert("提示", isPresented: Binding(get: { core.toast != nil }, set: { if !$0 { core.toast = nil } })) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text(core.toast ?? "")
+        .disabled(!core.requests.isEmpty)
+        .accessibilityHidden(!core.requests.isEmpty)
+        .overlay(alignment: .top) {
+            if let message = core.toast {
+                Text(message)
+                    .font(.callout.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(4)
+                    .padding(.horizontal, 18).padding(.vertical, 12)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                    .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+                    .padding()
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
         }
-        .sheet(isPresented: Binding(get: { core.request != nil }, set: { if !$0 { core.request = nil } })) {
-            if let r = core.request {
-                ReceivingSheet(
-                    request: r,
-                    onAccept: { core.respond(accept: true) },
-                    onReject: { core.respond(accept: false) }
-                )
-                .presentationDetents([.height(400)])
-                .presentationDragIndicator(.hidden)
-                .presentationBackground(.thinMaterial)
+        .animation(.easeInOut(duration: 0.2), value: core.toast)
+        .overlay(alignment: .bottom) {
+            if let request = core.requests.first {
+                Color.black.opacity(0.4).ignoresSafeArea()
+                ReceivingSheet(request: request)
+                    .id(request.id)
+                    .frame(maxWidth: 540)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26))
+                    .padding(12)
+                    .accessibilityAddTraits(.isModal)
             }
         }
     }
