@@ -62,6 +62,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -209,14 +212,16 @@ fun App(core: Core) {
         val requests by core.requests.collectAsState()
         val pages = rememberSaveableStateHolder()
         Scaffold(
-            snackbarHost = { SnackbarHost(snackbar) },
+            snackbarHost = {
+                if (tab != 0) SnackbarHost(snackbar, Modifier.navigationBarsPadding().imePadding())
+            },
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             containerColor = MaterialTheme.colorScheme.surface,
         ) { pad ->
             Crossfade(tab, Modifier.padding(pad).fillMaxSize(), tween(180), label = "page") { page ->
                 pages.SaveableStateProvider(page) {
                     when (page) {
-                        0 -> RadarScreen(core, dark) { tab = it }
+                        0 -> RadarScreen(core, dark, snackbar) { tab = it }
                         1 -> TransfersScreen(core) { tab = 0 }
                         2 -> ProfileScreen(core) { tab = it }
                         else -> SettingsScreen(core, theme, { tab = it }) { theme = it; ThemePrefs.set(context, it) }
@@ -232,56 +237,70 @@ fun App(core: Core) {
 
 @Composable
 private fun IncomingRequest(request: RequestInfo, count: Int, core: Core) {
-    Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Box(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), contentAlignment = Alignment.BottomCenter) {
-            key(request.sessionId) {
-                val reveal = remember { MutableTransitionState(false).apply { targetState = true } }
-                var error by remember { mutableStateOf<String?>(null) }
-                AnimatedVisibility(
-                    visibleState = reveal,
-                    enter = slideInVertically(tween(240)) { it / 3 } + fadeIn(tween(160)),
-                ) {
-                    Surface(Modifier.widthIn(max = 520.dp).fillMaxWidth(), shape = RoundedCornerShape(28.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
-                                        Icon(Icons.Default.ArrowDownward, null, Modifier.padding(12.dp).size(24.dp))
-                                    }
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(request.senderName, style = MaterialTheme.typography.titleLarge,
-                                            fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                        Text(if (count > 1) "想发送文件给你 · 还有 ${count - 1} 个请求" else "想发送文件给你",
-                                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
-                                    Column(Modifier.padding(14.dp)) {
-                                        Row {
-                                            Text("${request.files.size} 项", Modifier.weight(1f))
-                                            Text(size(request.size), fontWeight = FontWeight.SemiBold)
-                                        }
-                                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                                        FileList(request.files)
-                                    }
-                                }
-                                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    // Android 15+ can report the whole display to a dialog even when the window
+    // manager clips it to the system bars. Measure the safe area in the activity.
+    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
+        val availableWidth = maxWidth
+        val availableHeight = maxHeight
+        Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Box(
+                Modifier.size(availableWidth, availableHeight).padding(16.dp),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                RequestCard(request, count, core)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RequestCard(request: RequestInfo, count: Int, core: Core) {
+    key(request.sessionId) {
+        val reveal = remember { MutableTransitionState(false).apply { targetState = true } }
+        var error by remember { mutableStateOf<String?>(null) }
+        AnimatedVisibility(
+            visibleState = reveal,
+            enter = slideInVertically(tween(240)) { it / 3 } + fadeIn(tween(160)),
+        ) {
+            Surface(Modifier.widthIn(max = 520.dp).fillMaxWidth(), shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                                Icon(Icons.Default.ArrowDownward, null, Modifier.padding(12.dp).size(24.dp))
                             }
-                            // Keep each decision bound to the visible request, even on rapid taps.
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                val ready = reveal.isIdle && reveal.currentState
-                                OutlinedButton({ error = core.respond(request.sessionId, false) },
-                                    Modifier.weight(1f).heightIn(min = 50.dp), enabled = ready) { Text("拒绝") }
-                                Button({ error = core.respond(request.sessionId, true) },
-                                    Modifier.weight(1f).heightIn(min = 50.dp), enabled = ready) {
-                                    Icon(Icons.Default.Check, null, Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("接受")
-                                }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(request.senderName, style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(if (count > 1) "想发送文件给你 · 还有 ${count - 1} 个请求" else "想发送文件给你",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                        }
+                        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+                            Column(Modifier.padding(14.dp)) {
+                                Row {
+                                    Text("${request.files.size} 项", Modifier.weight(1f))
+                                    Text(size(request.size), fontWeight = FontWeight.SemiBold)
+                                }
+                                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                                FileList(request.files)
+                            }
+                        }
+                        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    }
+                    // Keep each decision bound to the visible request, even on rapid taps.
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val ready = reveal.isIdle && reveal.currentState
+                        OutlinedButton({ error = core.respond(request.sessionId, false) },
+                            Modifier.weight(1f).heightIn(min = 50.dp), enabled = ready) { Text("拒绝") }
+                        Button({ error = core.respond(request.sessionId, true) },
+                            Modifier.weight(1f).heightIn(min = 50.dp), enabled = ready) {
+                            Icon(Icons.Default.Check, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("接受")
                         }
                     }
                 }
@@ -381,7 +400,11 @@ private fun TransfersScreen(core: Core, startSend: () -> Unit) {
             )
         }
 
-        LazyColumn(Modifier.weight(1f), state = listState, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
+        LazyColumn(
+            Modifier.weight(1f).navigationBarsPadding().imePadding(),
+            state = listState,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+        ) {
             if (visibleActive.isNotEmpty()) {
                 item { SectionLabel("进行中") }
                 items(visibleActive, key = { "active-" + it.sessionId }) { ActiveRow(it) }
@@ -434,7 +457,7 @@ private fun TransfersScreen(core: Core, startSend: () -> Unit) {
         }
         ModalBottomSheet(onDismissRequest = { detail = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)
                 .padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("传输详情", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 Text((if (h.direction == "send") "发送给 " else "来自 ") + h.peerName, maxLines = 2, overflow = TextOverflow.Ellipsis)

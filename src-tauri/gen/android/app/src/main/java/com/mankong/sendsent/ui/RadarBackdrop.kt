@@ -62,7 +62,7 @@ private val points = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun RadarScreen(core: Core, dark: Boolean, navigate: (Int) -> Unit) {
+internal fun RadarScreen(core: Core, dark: Boolean, snackbar: SnackbarHostState, navigate: (Int) -> Unit) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val all by core.peers.collectAsState()
@@ -214,6 +214,7 @@ internal fun RadarScreen(core: Core, dark: Boolean, navigate: (Int) -> Unit) {
                             }
                         }
                     }
+                    SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
                 }
                 Box(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 540.dp).fillMaxWidth().padding(bottom = 16.dp)) {
                     when {
