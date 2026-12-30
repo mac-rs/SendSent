@@ -47,5 +47,5 @@ done; echo done
 
 # macOS entitlements（需签名身份）
 APPLE_SIGNING_IDENTITY="-" pnpm tauri build
-codesign -d --entitlements :- src-tauri/target/release/bundle/macos/sendsent.app
+codesign -d --entitlements :- src-tauri/target/release/bundle/macos/SendSent.app
 ```

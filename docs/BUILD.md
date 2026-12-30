@@ -74,13 +74,13 @@ xcodegen generate
 ```bash
 # 生产构建（release，导出已签名 IPA）。iOS 是原生 UI，跳过前端构建。
 pnpm tauri ios build -t aarch64 -c '{"build":{"beforeBuildCommand":""}}'
-# -> src-tauri/gen/apple/build/arm64/sendsent.ipa
+# -> src-tauri/gen/apple/build/arm64/SendSent.ipa
 
 # 安装 + 启动
 DEVICE=00008140-000849C60CD2801C
 rm -rf /tmp/ss-app && mkdir -p /tmp/ss-app
-unzip -q src-tauri/gen/apple/build/arm64/sendsent.ipa -d /tmp/ss-app
-xcrun devicectl device install app --device "$DEVICE" /tmp/ss-app/Payload/sendsent.app
+unzip -q src-tauri/gen/apple/build/arm64/SendSent.ipa -d /tmp/ss-app
+xcrun devicectl device install app --device "$DEVICE" /tmp/ss-app/Payload/SendSent.app
 xcrun devicectl device process launch --device "$DEVICE" com.mankong.sendsent
 ```
 
@@ -89,7 +89,7 @@ xcrun devicectl device process launch --device "$DEVICE" com.mankong.sendsent
   ```bash
   xcrun devicectl device uninstall app --device "$DEVICE" com.mankong.sendsent
   ```
-- 模拟器：`pnpm tauri ios build -t aarch64-sim` → `src-tauri/gen/apple/build/arm64-sim/sendsent.app`。
+- 模拟器：`pnpm tauri ios build -t aarch64-sim` → `src-tauri/gen/apple/build/arm64-sim/SendSent.app`。
 
 ### 2.4 调试辅助
 

@@ -2,6 +2,25 @@
   "name": "SendSent",
   "private": true,
   "version": "0.1.0",
+  "description": "Local network peer-to-peer file and text transfer.",
+  "author": "WenQiang Zhao <siwilizhao@gmail.com>",
+  "license": "MIT",
+  "homepage": "https://github.com/mac-rs/SendSent#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mac-rs/SendSent.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mac-rs/SendSent/issues"
+  },
+  "keywords": [
+    "file-transfer",
+    "lan",
+    "mdns",
+    "p2p",
+    "tauri",
+    "react"
+  ],
   "type": "module",
   "scripts": {
     "dev": "vp dev",

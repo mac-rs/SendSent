@@ -1,12 +1,16 @@
 [package]
-authors = ["you"]
-description = "A Tauri App"
-edition = "2024"
-license = "MIT"
 name = "sendsent"
 version = "0.1.0"
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+edition = "2024"
+rust-version = "1.87"
+authors = ["WenQiang Zhao <siwilizhao@gmail.com>"]
+description = "Local network peer-to-peer file and text transfer."
+license = "MIT"
+readme = "../README.md"
+repository = "https://github.com/mac-rs/SendSent"
+keywords = ["file-transfer", "lan", "mdns", "p2p", "tauri"]
+categories = ["filesystem", "network-programming", "gui"]
+publish = false
 
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary
